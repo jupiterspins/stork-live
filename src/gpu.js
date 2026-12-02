@@ -180,7 +180,9 @@ export class GpuAvatar {
     const small = {}; for (const k of keep) small[k] = A[k].slice(); this.A = small
     if (!opt.worker) this.ord = ord
     if (opt.worker) {
-      this.worker = new Worker(new URL('./orderWorker.js', import.meta.url), { type: 'module' })
+      const wu = new URL('./orderWorker.js', import.meta.url)
+      // a page may not start a worker from another site (a CDN, say), so in that case start one that imports it
+      try { this.worker = new Worker(wu, { type: 'module' }) } catch (e) { this.worker = new Worker(URL.createObjectURL(new Blob([`import ${JSON.stringify(wu.href)}`], { type: 'text/javascript' })), { type: 'module' }) }
       this.worker.postMessage({ init: ord }, [ord.tid.buffer, ord.bary.buffer, ord.f_off.buffer, ord.r_pos.buffer, ord.r_w.buffer, ord.act.buffer, ord.Bz.buffer])
       this.worker.onmessage = (e) => {
         const m = e.data; if (m.ready) { this.workerReady = true; if (this.onWorkerReady) this.onWorkerReady(); return }

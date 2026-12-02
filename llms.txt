@@ -7,6 +7,7 @@ Use it when a page, app or voice agent should have a face that speaks.
 ## Facts
 
 - Install: `npm install stork-live` (plain ES modules, no build step needed; React component at `stork-live/react`)
+- No install: `import { StorkLive } from 'https://cdn.jsdelivr.net/npm/stork-live@0.1/src/stork-live.js'` works in any page
 - No sign-up and no key: the avatar is a file the browser downloads once (about 8 MB) and draws itself with WebGL2
 - The lip model runs in the page (0.88 million parameters, plain JavaScript, 3.3 MB). Audio never leaves the device
 - Free: Stork's presenter library (`avatar: 'a'`, `'b'`, `'c'`, `'d'`), unlimited minutes and viewers. Free avatars show "Powered by stork.ai"
