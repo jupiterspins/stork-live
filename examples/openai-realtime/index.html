@@ -1,0 +1,70 @@
+<!doctype html>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Stork Live with OpenAI Realtime</title>
+<style>
+  body { background: #0f1115; color: #e6e6e6; font: 15px system-ui; margin: 24px; max-width: 560px }
+  canvas { width: min(512px, 92vw); aspect-ratio: 1; border-radius: 12px; display: block; background: #000 }
+  button { margin: 12px 8px 0 0; padding: 9px 16px; font-size: 15px; border-radius: 8px; border: 1px solid #333; background: #1b1f27; color: #e6e6e6 }
+  button:disabled { opacity: .5 }
+  #status { margin-top: 12px; color: #9aa }
+</style>
+<canvas id="face"></canvas>
+<button id="start" disabled>Start talking</button><button id="stop" disabled>Stop</button>
+<div id="status">Loading the avatar…</div>
+<script type="module">
+import { StorkLive } from 'https://cdn.jsdelivr.net/npm/stork-live@0.1/src/stork-live.js'
+
+const $ = (id) => document.getElementById(id), say = (text) => { $('status').textContent = text }
+let live, pc, mic
+
+try {
+  live = await StorkLive.mount($('face'), { avatar: 'a' })   // 'a' is a free face: no key, no account
+  $('start').disabled = false; say('Ready. She idles until the model speaks.')
+} catch (e) { say('Avatar: ' + (e.message || e)) }
+
+const hangUp = (text) => {
+  if (pc) pc.close(); pc = null
+  if (mic) mic.getTracks().forEach((t) => t.stop()); mic = null
+  live.stop(); $('start').disabled = false; $('stop').disabled = true; say(text)
+}
+
+$('start').onclick = async () => {
+  $('start').disabled = true
+  try {
+    // browsers only start sound after a click, so open the audio context here
+    const AC = window.AudioContext || window.webkitAudioContext
+    live.ctx = live.ctx || new AC({ sampleRate: 16000 }); live.ctx.resume()
+
+    // server.mjs trades the real API key for a short-lived one
+    const session = await (await fetch('/session')).json()
+    if (!session.value) throw new Error(session.error || 'no ephemeral key')
+
+    pc = new RTCPeerConnection()
+    // the model's voice goes to the avatar, which plays it in step with the lips.
+    // this replaces audioEl.srcObject = e.streams[0]
+    pc.ontrack = (e) => live.speak(e.streams[0])
+
+    mic = await navigator.mediaDevices.getUserMedia({ audio: true })
+    mic.getTracks().forEach((t) => pc.addTrack(t, mic))
+
+    const events = pc.createDataChannel('oai-events')
+    events.onmessage = (m) => { const d = JSON.parse(m.data); if (d.type === 'error') say('Realtime error: ' + (d.error?.message || '')) }
+    events.onopen = () => {   // have her speak first
+      events.send(JSON.stringify({ type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Greet me in one sentence and ask how you can help.' }] } }))
+      events.send(JSON.stringify({ type: 'response.create' }))
+    }
+
+    await pc.setLocalDescription(await pc.createOffer())
+    const r = await fetch('https://api.openai.com/v1/realtime/calls?model=' + encodeURIComponent(session.model), {
+      method: 'POST',
+      body: pc.localDescription.sdp,
+      headers: { Authorization: 'Bearer ' + session.value, 'Content-Type': 'application/sdp' },
+    })
+    if (!r.ok) throw new Error('realtime ' + r.status + ' ' + (await r.text()).slice(0, 200))
+    await pc.setRemoteDescription({ type: 'answer', sdp: await r.text() })
+    $('stop').disabled = false; say('Connected. Talk to her.')
+  } catch (e) { hangUp('Error: ' + (e.message || e)) }
+}
+
+$('stop').onclick = () => hangUp('Stopped.')
+</script>

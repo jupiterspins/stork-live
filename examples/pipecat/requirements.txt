@@ -1,0 +1,2 @@
+pipecat-ai[webrtc,openai,runner]>=1.17,<2
+python-dotenv

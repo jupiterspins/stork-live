@@ -11,6 +11,8 @@ Each snippet below was run against a real agent on 2 December 2026, in Chrome, w
 | Pipecat | a Pipecat 1.17 bot speaking through its WebRTC transport |
 | OpenAI Realtime | a `gpt-realtime` session over WebRTC |
 
+Runnable starters for all three, with the agent code and run steps: [examples/livekit](../examples/livekit), [examples/pipecat](../examples/pipecat), [examples/openai-realtime](../examples/openai-realtime).
+
 ## LiveKit Agents
 
 ```jsx

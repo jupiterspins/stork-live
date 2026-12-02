@@ -1,0 +1,55 @@
+<!doctype html>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Stork Live with Pipecat</title>
+<style>
+  body { background: #0f1115; color: #e6e6e6; font: 15px system-ui; margin: 24px; max-width: 560px }
+  canvas { width: min(512px, 92vw); aspect-ratio: 1; border-radius: 12px; display: block; background: #000 }
+  button { margin: 12px 8px 0 0; padding: 9px 16px; font-size: 15px; border-radius: 8px; border: 1px solid #333; background: #1b1f27; color: #e6e6e6 }
+  button:disabled { opacity: .5 }
+  #status { margin-top: 12px; color: #9aa }
+</style>
+<canvas id="face"></canvas>
+<button id="start" disabled>Start talking</button><button id="stop" disabled>Stop</button>
+<div id="status">Loading the avatar…</div>
+<script type="module">
+import { StorkLive } from 'https://cdn.jsdelivr.net/npm/stork-live@0.1/src/stork-live.js'
+import { PipecatClient } from 'https://esm.sh/@pipecat-ai/client-js@1.18'
+import { SmallWebRTCTransport } from 'https://esm.sh/@pipecat-ai/small-webrtc-transport@1.11'
+
+// where bot.py listens. Change with ?bot=http://host:port
+const BOT = new URLSearchParams(location.search).get('bot') || 'http://localhost:7860'
+
+const $ = (id) => document.getElementById(id), say = (text) => { $('status').textContent = text }
+let live, client
+
+try {
+  live = await StorkLive.mount($('face'), { avatar: 'a' })   // 'a' is a free face: no key, no account
+  $('start').disabled = false; say('Ready. She idles until the bot speaks.')
+} catch (e) { say('Avatar: ' + (e.message || e)) }
+
+$('start').onclick = async () => {
+  $('start').disabled = true; say('Connecting to the bot…')
+  try {
+    // browsers only start sound after a click, so open the audio context here
+    const AC = window.AudioContext || window.webkitAudioContext
+    live.ctx = live.ctx || new AC({ sampleRate: 16000 }); live.ctx.resume()
+
+    client = new PipecatClient({
+      transport: new SmallWebRTCTransport(),
+      enableMic: true,
+      callbacks: {
+        // with this transport the bot's track arrives with no participant, so test for "not local".
+        // the avatar plays the voice itself: do not also attach the track to an <audio> element.
+        onTrackStarted: (track, participant) => {
+          if (track.kind === 'audio' && !participant?.local) live.speak(track)
+        },
+        onDisconnected: () => { live.stop(); $('start').disabled = false; $('stop').disabled = true; say('Disconnected.') },
+      },
+    })
+    await client.connect({ webrtcUrl: BOT + '/api/offer' })
+    $('stop').disabled = false; say('Connected to the bot.')
+  } catch (e) { say('Error: ' + (e.message || e)); $('start').disabled = false }
+}
+
+$('stop').onclick = () => client && client.disconnect()
+</script>

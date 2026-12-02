@@ -1,0 +1,47 @@
+<!doctype html>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Stork Live with LiveKit Agents</title>
+<style>
+  body { background: #0f1115; color: #e6e6e6; font: 15px system-ui; margin: 24px; max-width: 560px }
+  canvas { width: min(512px, 92vw); aspect-ratio: 1; border-radius: 12px; display: block; background: #000 }
+  button { margin: 12px 8px 0 0; padding: 9px 16px; font-size: 15px; border-radius: 8px; border: 1px solid #333; background: #1b1f27; color: #e6e6e6 }
+  button:disabled { opacity: .5 }
+  #status { margin-top: 12px; color: #9aa }
+</style>
+<canvas id="face"></canvas>
+<button id="start" disabled>Start talking</button><button id="stop" disabled>Stop</button>
+<div id="status">Loading the avatar…</div>
+<script type="module">
+import { StorkLive } from 'https://cdn.jsdelivr.net/npm/stork-live@0.1/src/stork-live.js'
+import { Room, RoomEvent } from 'https://cdn.jsdelivr.net/npm/livekit-client@2/+esm'
+
+const $ = (id) => document.getElementById(id), say = (text) => { $('status').textContent = text }
+let live, room
+
+try {
+  live = await StorkLive.mount($('face'), { avatar: 'a' })   // 'a' is a free face: no key, no account
+  $('start').disabled = false; say('Ready. She idles until the agent speaks.')
+} catch (e) { say('Avatar: ' + (e.message || e)) }
+
+$('start').onclick = async () => {
+  $('start').disabled = true
+  try {
+    // browsers only start sound after a click, so open the audio context here
+    const AC = window.AudioContext || window.webkitAudioContext
+    live.ctx = live.ctx || new AC({ sampleRate: 16000 }); live.ctx.resume()
+
+    const { url, token } = await (await fetch('/token')).json()   // minted by server.py
+    room = new Room()
+    room.on(RoomEvent.TrackSubscribed, (track) => {
+      // the agent's voice goes to the avatar, which plays it in step with the lips. Do not call track.attach().
+      if (track.kind === 'audio') { live.speak(track.mediaStreamTrack); say('The agent is in the room.') }
+    })
+    room.on(RoomEvent.Disconnected, () => { live.stop(); $('start').disabled = false; $('stop').disabled = true; say('Disconnected.') })
+    await room.connect(url, token)
+    await room.localParticipant.setMicrophoneEnabled(true)
+    $('stop').disabled = false; say('Connected. Waiting for the agent…')
+  } catch (e) { say('Error: ' + (e.message || e)); $('start').disabled = false }
+}
+
+$('stop').onclick = () => room && room.disconnect()
+</script>

@@ -31,6 +31,18 @@ import { StorkLiveAvatar } from 'stork-live/react'
 
 For LiveKit, Pipecat and OpenAI Realtime see [docs/voice-agents.md](docs/voice-agents.md).
 
+## Examples
+
+Each folder is a complete starter. Copy it, fill in `.env`, and run it.
+
+| Folder | What it is |
+|---|---|
+| [examples/livekit](examples/livekit) | A LiveKit Agents voice agent in Python, a token server and a page. |
+| [examples/pipecat](examples/pipecat) | A Pipecat bot on `SmallWebRTCTransport` and a page. |
+| [examples/openai-realtime](examples/openai-realtime) | Browser WebRTC to OpenAI Realtime, with a small server that mints the short-lived key. |
+
+The pages load the client from the CDN and use the free face `'a'`. The agent code needs no avatar plugin.
+
 Between calls to `speak` she blinks, moves her head and keeps her mouth at rest. That part needs nothing from a server.
 
 | Call | What it does |
@@ -105,7 +117,8 @@ The renderer is a web page, so on iOS and Android it runs inside the system web 
 | `src/local-motion.js` | The in-page motion model. |
 | `assets/idle.*` | Head-movement track, resting mouth, eye shapes. |
 | `assets/motion.*` | The in-page motion model's weights. |
-| `examples/` | A page with a sample sentence and a microphone demo. |
+| `examples/index.html` | A page with a sample sentence and a microphone demo. |
+| `examples/livekit`, `examples/pipecat`, `examples/openai-realtime` | Voice agent starters. Not part of the npm package. |
 
 ## Free and paid
 

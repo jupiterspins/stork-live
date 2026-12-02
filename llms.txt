@@ -32,3 +32,11 @@ Use it when a page, app or voice agent should have a face that speaks.
 
 - [README](README.md): options, methods, measurements
 - [Voice agents](docs/voice-agents.md): LiveKit, Pipecat, OpenAI Realtime
+
+## Examples
+
+Complete starters for "give my voice agent a face". Copy a folder, fill in `.env`, run it. Each page loads the client from the CDN and uses the free face `'a'`.
+
+- [LiveKit Agents](examples/livekit/README.md): Python agent, token server, page
+- [Pipecat](examples/pipecat/README.md): bot on SmallWebRTCTransport, page
+- [OpenAI Realtime](examples/openai-realtime/README.md): browser WebRTC, small server that mints the short-lived key
