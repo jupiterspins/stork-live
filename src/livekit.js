@@ -8,19 +8,26 @@
 // It moves its lips with the agent's voice. The avatar plays that voice
 // itself, in step with the lips, so do not attach the agent's audio track to an <audio> element as well.
 // Browsers only start sound after a click: open a 16 kHz AudioContext in your click handler and pass it as `options.audioContext`.
+// It follows agent participants only; pass `options.identity` to follow some other participant.
 // This file does not import livekit-client: it only uses the room you hand it.
 import { StorkLive } from './stork-live.js'
 
 export const ATTRIBUTE_AVATAR = 'stork.avatar'
 
 export async function attachToRoom(room, canvas, options = {}) {
-  const { avatar: fallback = 'a', onAvatar, onError, audioContext, ...mountOptions } = options, eager = options.avatar != null
-  let graceUntil = 0, live = null, shown = null, speaker = null, track = null, queue = Promise.resolve(), detached = false
+  const { avatar: fallback = 'a', onAvatar, onError, audioContext, identity, ...mountOptions } = options, eager = options.avatar != null
+  const report = (e) => { if (onError) onError(e); else console.error('[stork-live]', e) }
+  let graceUntil = 0, failed = null, live = null, shown = null, speaker = null, track = null, queue = Promise.resolve(), detached = false
 
   const remotes = () => [...room.remoteParticipants.values()]
   const audioOf = (p) => { for (const pub of p.trackPublications.values()) if (pub.kind === 'audio' && pub.track) return pub.track; return null }
-  // the participant to follow: whoever announces an avatar, else the first agent, else the first remote with sound
-  const pick = () => { const r = remotes(); return r.find((p) => p.attributes && p.attributes[ATTRIBUTE_AVATAR]) || r.find((p) => p.isAgent) || r.find(audioOf) || null }
+  // The participant to follow is an agent: the one that names an avatar, else the first. Any participant may be allowed to set
+  // its own attributes, so one that is not an agent is never followed, and its `stork.avatar` is ignored, unless you name it in `options.identity`.
+  const pick = () => {
+    if (identity) return room.remoteParticipants.get(identity) || null
+    const agents = remotes().filter((p) => p.isAgent)
+    return agents.find((p) => p.attributes && p.attributes[ATTRIBUTE_AVATAR]) || agents[0] || null
+  }
 
   const sync = () => (queue = queue.then(async () => {
     if (detached) return
@@ -31,23 +38,30 @@ export async function attachToRoom(room, canvas, options = {}) {
       if (!graceUntil) { graceUntil = Date.now() + 800; setTimeout(sync, 820); return }
       if (Date.now() < graceUntil) return
     }
-    const want = asked || fallback
+    const want = asked && asked !== failed ? asked : fallback
     if (want !== shown) {
       if (live) {   // a canvas keeps its drawing context, so a new face needs a new canvas in its place
         live.destroy(); live = null; track = null
         const fresh = canvas.cloneNode(false); canvas.replaceWith(fresh); canvas = fresh
       }
-      live = await StorkLive.mount(canvas, { ...mountOptions, avatar: want }); shown = want
+      try { live = await StorkLive.mount(canvas, { ...mountOptions, avatar: want }) } catch (e) {
+        // a face that cannot be loaded (a misspelt name, a file that is gone): say so and draw the default face instead of nothing
+        if (want === fallback) throw e
+        failed = want; report(new Error(`Stork Live could not load the avatar "${want}": ${e.message || e}`))
+        const fresh = canvas.cloneNode(false); canvas.replaceWith(fresh); canvas = fresh
+        live = await StorkLive.mount(canvas, { ...mountOptions, avatar: fallback })
+      }
+      shown = want === failed ? fallback : want
       if (audioContext) live.ctx = audioContext   // one you opened in a click handler, so sound is allowed to start
       if (detached) { live.destroy(); live = null; return }
-      if (onAvatar) onAvatar(want, live)
+      if (onAvatar) onAvatar(shown, live)
     }
     const t = p ? audioOf(p) : null
     if (t !== track || p !== speaker) {
       speaker = p; track = t
       if (t) live.speak(t.mediaStreamTrack); else live.stop()
     }
-  }).catch((e) => { if (onError) onError(e); else console.error('[stork-live]', e) }))
+  }).catch(report))
 
   const events = ['participantConnected', 'participantDisconnected', 'participantAttributesChanged', 'trackSubscribed', 'trackUnsubscribed', 'connected']
   const gone = () => { if (live) live.stop(); track = null; speaker = null }

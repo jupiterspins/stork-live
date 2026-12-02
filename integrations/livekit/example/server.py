@@ -1,4 +1,5 @@
 """Serves index.html and hands the page a LiveKit token, so the API secret stays on the server."""
+
 import json
 import os
 import secrets
@@ -20,12 +21,18 @@ class Handler(BaseHTTPRequestHandler):
             # a new room each time, so the agent worker is dispatched to it
             room = "stork-live-" + secrets.token_hex(4)
             token = (
-                api.AccessToken(os.environ["LIVEKIT_API_KEY"], os.environ["LIVEKIT_API_SECRET"])
+                api.AccessToken(
+                    os.environ["LIVEKIT_API_KEY"], os.environ["LIVEKIT_API_SECRET"]
+                )
                 .with_identity("user-" + secrets.token_hex(4))
                 .with_grants(api.VideoGrants(room_join=True, room=room))
                 .to_jwt()
             )
-            self._send(200, "application/json", json.dumps({"url": os.environ["LIVEKIT_URL"], "token": token}).encode())
+            self._send(
+                200,
+                "application/json",
+                json.dumps({"url": os.environ["LIVEKIT_URL"], "token": token}).encode(),
+            )
         elif path in ("/", "/index.html"):
             self._send(200, "text/html; charset=utf-8", PAGE.read_bytes())
         else:

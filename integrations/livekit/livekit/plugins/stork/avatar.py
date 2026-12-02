@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+from urllib.parse import urlsplit
 
 from livekit import rtc
 from livekit.agents import NOT_GIVEN, AgentSession, NotGivenOr, get_job_context, utils
@@ -53,7 +54,11 @@ class AvatarSession(BaseAvatarSession):
 
     def __init__(self, *, avatar: NotGivenOr[str] = NOT_GIVEN) -> None:
         super().__init__()
-        value = avatar if utils.is_given(avatar) else os.environ.get("STORK_AVATAR", DEFAULT_AVATAR)
+        value = (
+            avatar
+            if utils.is_given(avatar)
+            else os.environ.get("STORK_AVATAR", DEFAULT_AVATAR)
+        )
         self._avatar = _check_avatar(str(value))
         self._publish_task: asyncio.Task[None] | None = None
 
@@ -110,10 +115,14 @@ class AvatarSession(BaseAvatarSession):
 
     async def _publish(self) -> None:
         assert self._room is not None
-        await self._room.local_participant.set_attributes({ATTRIBUTE_AVATAR: self._avatar})
+        await self._room.local_participant.set_attributes(
+            {ATTRIBUTE_AVATAR: self._avatar}
+        )
         logger.debug("stork avatar announced", extra={"avatar": self._avatar})
 
-    def _on_connection_state_changed(self, state: rtc.ConnectionState.ValueType) -> None:
+    def _on_connection_state_changed(
+        self, state: rtc.ConnectionState.ValueType
+    ) -> None:
         if self._room is None or state != rtc.ConnectionState.CONN_CONNECTED:
             return
         self._room.off("connection_state_changed", self._on_connection_state_changed)
@@ -124,7 +133,18 @@ def _check_avatar(avatar: str) -> str:
     avatar = avatar.strip()
     if _LIBRARY_NAME.match(avatar):
         return avatar
-    if avatar.startswith("https://") and len(avatar) <= 500 and not re.search(r"\s", avatar):
+    if (
+        avatar.startswith("https://")
+        and len(avatar) <= 500
+        and not re.search(r"\s", avatar)
+    ):
+        url = urlsplit(avatar)
+        if url.query or url.fragment or not url.netloc:
+            # the browser adds ".json" and ".bin" to the end of the address, so nothing may follow the path
+            raise StorkException(
+                "the avatar address must not have a query string or fragment; "
+                "put the version in the path instead"
+            )
         # an avatar is two files, name.json and name.bin; accept the address with or without one
         return re.sub(r"\.(json|bin)$", "", avatar)
     raise StorkException(

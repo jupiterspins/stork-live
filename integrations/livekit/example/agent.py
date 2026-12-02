@@ -12,12 +12,19 @@ async def entrypoint(ctx: agents.JobContext):
 
     # Tell the page which face to draw. No avatar worker joins and the agent's audio is not redirected:
     # the browser draws the avatar and moves its lips from the agent's voice.
-    avatar = stork.AvatarSession(avatar="b")  # "a" to "d" are free; or the https address of your own avatar
+    avatar = stork.AvatarSession(
+        avatar="b"
+    )  # "a" to "d" are free; or the https address of your own avatar
     await avatar.start(session, room=ctx.room)
 
-    await session.start(room=ctx.room, agent=Agent(instructions="You are a friendly presenter. Keep answers short."))
+    await session.start(
+        room=ctx.room,
+        agent=Agent(instructions="You are a friendly presenter. Keep answers short."),
+    )
     await ctx.wait_for_participant()
-    await session.generate_reply(instructions="Greet the user in one sentence and ask how you can help.")
+    await session.generate_reply(
+        instructions="Greet the user in one sentence and ask how you can help."
+    )
 
 
 if __name__ == "__main__":
