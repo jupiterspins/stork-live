@@ -10,6 +10,7 @@ Each snippet below was run against a real agent on 2 December 2026, in Chrome, w
 | LiveKit, React | the same agent, with `useVoiceAssistant` from `@livekit/components-react` 2 |
 | Pipecat | a Pipecat 1.17 bot speaking through its WebRTC transport |
 | OpenAI Realtime | a `gpt-realtime` session over WebRTC |
+| Gemini Live | a `gemini-4-live` session over WebSocket, with `stork-live` 0.1.4 |
 
 Runnable starters for all three, with the agent code and run steps: [examples/livekit](../examples/livekit), [examples/pipecat](../examples/pipecat), [examples/openai-realtime](../examples/openai-realtime).
 
@@ -73,6 +74,26 @@ With the WebRTC transport the bot's track arrives with no participant, so test f
 const pc = new RTCPeerConnection()
 pc.ontrack = (e) => live.speak(e.streams[0])     // instead of audioEl.srcObject = e.streams[0]
 ```
+
+## Gemini Live (WebSocket)
+
+Gemini Live sends the reply as chunks of 24 kHz PCM, not as a WebRTC track. Play the chunks into a stream and give the avatar the stream:
+
+```js
+const ctx = live.ctx = new AudioContext({ sampleRate: 16000 })   // in a click handler
+const out = ctx.createMediaStreamDestination()
+live.speak(out.stream)
+
+let playAt = 0
+function play(pcm16) {                                // one decoded chunk, an Int16Array
+  const buf = ctx.createBuffer(1, pcm16.length, 24000)
+  buf.getChannelData(0).set(Float32Array.from(pcm16, (v) => v / 32768))
+  const src = ctx.createBufferSource(); src.buffer = buf; src.connect(out)
+  playAt = Math.max(playAt, ctx.currentTime + 0.05); src.start(playAt); playAt += buf.duration
+}
+```
+
+Connect `src` to `out` only, not to `ctx.destination`: the avatar plays the sound. The demo on [stork.ai/live](https://www.stork.ai/live) works this way, run on 2 December 2026 with `gemini-4-live` in Chrome.
 
 ## Anything else
 

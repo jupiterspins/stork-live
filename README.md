@@ -29,7 +29,7 @@ import { StorkLiveAvatar } from 'stork-live/react'
 <StorkLiveAvatar avatar="a" audio={agentAudioTrack} style={{ width: 360 }} />
 ```
 
-For LiveKit, Pipecat and OpenAI Realtime see [docs/voice-agents.md](docs/voice-agents.md).
+For LiveKit, Pipecat, OpenAI Realtime and Gemini Live see [docs/voice-agents.md](docs/voice-agents.md).
 
 For LiveKit Agents there is also a plugin, [integrations/livekit](integrations/livekit): `stork.AvatarSession(avatar="a")` in the agent, `attachToRoom(room, canvas)` from `stork-live/livekit` in the page.
 
