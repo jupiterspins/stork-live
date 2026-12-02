@@ -31,6 +31,8 @@ import { StorkLiveAvatar } from 'stork-live/react'
 
 For LiveKit, Pipecat and OpenAI Realtime see [docs/voice-agents.md](docs/voice-agents.md).
 
+For LiveKit Agents there is also a plugin, [integrations/livekit](integrations/livekit): `stork.AvatarSession(avatar="a")` in the agent, `attachToRoom(room, canvas)` from `stork-live/livekit` in the page.
+
 ## Examples
 
 Each folder is a complete starter. Copy it, fill in `.env`, and run it.
@@ -116,6 +118,8 @@ The renderer is a web page, so on iOS and Android it runs inside the system web 
 | `src/order.js`, `src/orderWorker.js` | Back-to-front draw order, off the main thread. |
 | `src/pack.js` | Loader for avatar and model packs. |
 | `src/local-motion.js` | The in-page motion model. |
+| `src/livekit.js` | `attachToRoom`: draws the face a LiveKit agent names and follows its voice. |
+| `integrations/livekit` | The LiveKit Agents plugin (Python). Not part of the npm package. |
 | `assets/idle.*` | Head-movement track, resting mouth, eye shapes. |
 | `assets/motion.*` | The in-page motion model's weights. |
 | `examples/index.html` | A page with a sample sentence and a microphone demo. |

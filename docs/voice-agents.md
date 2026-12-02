@@ -36,6 +36,22 @@ room.on(RoomEvent.TrackSubscribed, (track) => {
 })
 ```
 
+### With the LiveKit plugin
+
+If you would rather choose the face in the agent's code, use the plugin in [integrations/livekit](../integrations/livekit). It starts no worker and needs no key. It sets one attribute on the agent, and the page draws the face it names:
+
+```python
+from livekit.plugins import stork
+
+avatar = stork.AvatarSession(avatar="a")
+await avatar.start(session, room=ctx.room)
+```
+
+```js
+import { attachToRoom } from 'stork-live/livekit'
+const face = await attachToRoom(room, canvas, { audioContext })
+```
+
 ## Pipecat
 
 ```js

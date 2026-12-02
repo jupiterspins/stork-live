@@ -1,0 +1,80 @@
+# LiveKit Plugins Stork
+
+Agent Framework plugin for [Stork Live](https://www.stork.ai/live?utm_source=livekit) avatars.
+
+## Client-side rendering
+
+A Stork Live avatar is drawn by the user's browser. The lip movement is also worked out there, from the agent's voice. So this plugin is small:
+
+- No avatar worker joins the room, and there is no video track.
+- The agent keeps publishing its voice to the room as usual. Nothing is redirected.
+- There is no API key and no per-minute charge. The four library faces are free and carry a "Powered by stork.ai" mark.
+
+The plugin tells the frontend which avatar to draw, through the `stork.avatar` attribute on the agent participant. Your frontend draws it with the [`stork-live`](https://www.npmjs.com/package/stork-live) npm package. A standard LiveKit video renderer shows nothing, because there is no video.
+
+## Installation
+
+```bash
+pip install "livekit-plugins-stork @ git+https://github.com/jupiterspins/stork-live#subdirectory=integrations/livekit"
+```
+
+## Usage
+
+In the agent:
+
+```python
+from livekit.plugins import stork
+
+avatar = stork.AvatarSession(avatar="a")      # "a" to "d" are free library faces
+await avatar.start(session, room=ctx.room)
+
+await session.start(room=ctx.room, agent=...)  # audio output stays enabled
+```
+
+`avatar` can also be the https address of an avatar file of your own. When it is omitted, the plugin reads `STORK_AVATAR`, then uses `"a"`. `await avatar.set_avatar("c")` switches the face during a call.
+
+In the frontend:
+
+```js
+import { attachToRoom } from 'stork-live/livekit'
+
+const face = await attachToRoom(room, canvas, { audioContext })   // before or after room.connect()
+```
+
+`attachToRoom` draws the face the agent named and moves its lips with the agent's voice. The avatar plays that voice itself, about a third of a second late, so lips and sound line up. Do not attach the agent's audio track to an `<audio>` element, and leave `<RoomAudioRenderer />` out, or the voice is heard twice.
+
+Browsers only start sound after a click. Open `new AudioContext({ sampleRate: 16000 })` in your click handler and pass it as `audioContext`.
+
+## Example
+
+[`example/`](example) is a complete agent, token server and page.
+
+```sh
+cd example
+cp .env.example .env          # then fill it in
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+
+livekit-server --dev          # terminal 1, only if you run LiveKit locally
+python agent.py dev           # terminal 2
+python server.py              # terminal 3
+```
+
+Open http://localhost:8000 and press "Start talking".
+
+## What it does not do
+
+- It shows head and shoulders at 512 pixels. No hands, no body, no camera moves.
+- `wait_for_join()` returns at once, because no participant joins.
+- The lips follow the sound the browser receives. The plugin does not report playback start and finish to the agent session; the session's own audio output does that as usual.
+- The frontend helper is for browsers. In a native app, run it in a web view.
+
+## Compatibility
+
+Run end to end on 2 December 2026 with `livekit-agents` 1.9.0, `livekit-server` 1.13 and `livekit-client` 2 in Chrome. This plugin is maintained by Stork, the company behind Stork Live.
+
+## Tests
+
+```sh
+uv run --with pytest --with . pytest tests
+```

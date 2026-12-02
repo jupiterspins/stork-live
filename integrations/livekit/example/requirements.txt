@@ -1,0 +1,4 @@
+livekit-agents[openai]>=1.9,<2
+livekit-api
+python-dotenv
+livekit-plugins-stork @ git+https://github.com/jupiterspins/stork-live#subdirectory=integrations/livekit

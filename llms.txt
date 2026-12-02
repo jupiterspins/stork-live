@@ -40,3 +40,7 @@ Complete starters for "give my voice agent a face". Copy a folder, fill in `.env
 - [LiveKit Agents](examples/livekit/README.md): Python agent, token server, page
 - [Pipecat](examples/pipecat/README.md): bot on SmallWebRTCTransport, page
 - [OpenAI Realtime](examples/openai-realtime/README.md): browser WebRTC, small server that mints the short-lived key
+
+## LiveKit plugin
+
+- [livekit-plugins-stork](integrations/livekit/README.md): `stork.AvatarSession(avatar="a")` in a LiveKit agent names the face; `attachToRoom(room, canvas)` from `stork-live/livekit` draws it in the page. No avatar worker, no key.
