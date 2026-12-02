@@ -2,7 +2,14 @@
 
 Stork Live needs nothing on the agent's side: no plugin, no API key, no extra participant in the room. The agent speaks as it already does. In the page, hand the agent's audio track to the avatar. The avatar plays the voice itself, about a third of a second late, so lips and sound line up. Do not also play that track through an `<audio>` element, or it is heard twice.
 
-The audio-track path is covered by an automated test (a `MediaStreamTrack` in Chrome: every frame drawn on time). The framework snippets below follow each framework's documented client API; they have not yet been run against a live agent.
+Each snippet below was run against a real agent on 2 December 2026, in Chrome, with `stork-live` 0.1.0 loaded from the CDN. In every run the lips followed the agent's voice and no frame arrived late.
+
+| Stack | What it was run against |
+|---|---|
+| LiveKit, plain JavaScript | `livekit-server` 1.13 and a `livekit-agents` 1.9 worker using OpenAI Realtime |
+| LiveKit, React | the same agent, with `useVoiceAssistant` from `@livekit/components-react` 2 |
+| Pipecat | a Pipecat 1.17 bot speaking through its WebRTC transport |
+| OpenAI Realtime | a `gpt-realtime` session over WebRTC |
 
 ## LiveKit Agents
 
@@ -31,14 +38,16 @@ room.on(RoomEvent.TrackSubscribed, (track) => {
 
 ```js
 const pcClient = new PipecatClient({
-  transport: new DailyTransport(),
+  transport: new SmallWebRTCTransport(),      // or DailyTransport
   callbacks: {
     onTrackStarted: (track, participant) => {
-      if (track.kind === 'audio' && participant && !participant.local) live.speak(track)
+      if (track.kind === 'audio' && !participant?.local) live.speak(track)
     },
   },
 })
 ```
+
+With the WebRTC transport the bot's track arrives with no participant, so test for "not local" as above.
 
 ## OpenAI Realtime (WebRTC)
 

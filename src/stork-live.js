@@ -14,7 +14,7 @@ export { LocalMotion }
 
 const FPS = 25, KM = 16
 export const LIBRARY = 'https://cdn.jsdelivr.net/npm/stork-live-avatars@1/'   // Stork's free library: the npm package stork-live-avatars, served by jsDelivr
-const MARK_LINK = 'https://stork.ai/?ref=live-mark'   // where the mark on a free avatar leads
+const MARK_LINK = 'https://www.stork.ai/live?ref=live-mark'   // where the mark on a free avatar leads
 
 /** Motion from a server: 16 kHz speech up, mouth numbers down. */
 export class ServerMotion {

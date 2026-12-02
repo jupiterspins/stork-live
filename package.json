@@ -1,10 +1,10 @@
 {
   "name": "stork-live",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "A talking avatar drawn in the browser. Lips follow any audio. No server, no API key.",
   "type": "module",
   "license": "Apache-2.0",
-  "homepage": "https://stork.ai",
+  "homepage": "https://www.stork.ai/live",
   "repository": { "type": "git", "url": "git+https://github.com/jupiterspins/stork-live.git" },
   "exports": { ".": "./src/stork-live.js", "./react": "./src/react.js" },
   "files": ["src", "assets", "README.md", "LICENSE", "llms.txt"],
