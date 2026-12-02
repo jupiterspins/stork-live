@@ -1,0 +1,14 @@
+{
+  "name": "stork-live",
+  "version": "0.1.0",
+  "description": "A talking avatar drawn in the browser. Lips follow any audio. No server, no API key.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "homepage": "https://stork.ai",
+  "repository": { "type": "git", "url": "git+https://github.com/jupiterspins/stork-live.git" },
+  "exports": { ".": "./src/stork-live.js", "./react": "./src/react.js" },
+  "files": ["src", "assets", "README.md", "LICENSE", "llms.txt"],
+  "keywords": ["avatar", "talking avatar", "lip sync", "voice agent", "gaussian splatting", "webgl", "livekit", "pipecat", "realtime"],
+  "peerDependencies": { "react": ">=17" },
+  "peerDependenciesMeta": { "react": { "optional": true } }
+}

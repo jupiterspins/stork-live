@@ -1,0 +1,135 @@
+// Stork Live: a talking avatar drawn in the browser.
+//
+//   import { StorkLive } from './stork-live.js'
+//   const live = await StorkLive.mount(canvas, { avatar: 'https://…/avatar_a_c5', motion: { server: 'wss://…/ws' } })
+//   await live.speak(audioElementOrStreamOrBuffer)     // her lips follow the sound; the sound is played in step with them
+//
+// The page draws everything itself. Per video frame it needs 16 mouth numbers; they come from a "motion source":
+// a motion server (speech goes up a WebSocket, numbers come back) or a small model running in this page.
+// Blinks, head movement and the resting face are produced here, so the avatar is alive before, between and after speech.
+import { loadPack } from './pack.js'
+import { GpuAvatar } from './gpu.js'
+import { LocalMotion } from './local-motion.js'
+export { LocalMotion }
+
+const FPS = 25, KM = 16
+export const LIBRARY = 'https://stork.ai/live/v1/avatars/'   // Stork's free library (address is set at launch)
+const MARK_LINK = 'https://stork.ai/?ref=live-mark'   // where the mark on a free avatar leads
+
+/** Motion from a server: 16 kHz speech up, mouth numbers down. */
+export class ServerMotion {
+  constructor(url) { this.url = url; this.delay = 0.7; this.onFrames = null; this.sock = null }
+  async open() {
+    const s = this.sock = new WebSocket(this.url); s.binaryType = 'arraybuffer'
+    await new Promise((res, rej) => { s.onopen = res; s.onerror = () => rej(new Error('cannot reach the motion server')) })
+    s.onmessage = (e) => {
+      if (typeof e.data === 'string') { const m = JSON.parse(e.data); if (m.hello) this.hello = m; return }
+      const f0 = new Int32Array(e.data, 0, 1)[0], v = new Float32Array(e.data, 4), w = this.hello ? this.hello.cfg.controls + 7 : 26, n = v.length / w
+      const out = new Float32Array(n * KM); for (let i = 0; i < n; i++) out.set(v.subarray(i * w, i * w + KM), i * KM)
+      if (this.onFrames) this.onFrames(f0, out)
+    }
+  }
+  push(pcm) { const i16 = new Int16Array(pcm.length); for (let i = 0; i < pcm.length; i++) i16[i] = Math.max(-32768, Math.min(32767, pcm[i] * 32768)); if (this.sock && this.sock.readyState === 1) this.sock.send(i16.buffer) }
+  close() { try { this.sock && this.sock.close() } catch (e) {} this.sock = null }
+}
+
+export class StorkLive {
+  /** canvas: a <canvas>; opts.avatar: address of the avatar pack without extension; opts.motion: { server } or a motion-source object;
+   *  opts.assets: where idle.json/idle.bin live (default: next to this file, ../assets/idle) */
+  static async mount(canvas, opts = {}) {
+    const live = new StorkLive(); await live._init(canvas, opts); return live
+  }
+
+  async _init(canvas, opts) {
+    this.opts = opts; canvas.width = canvas.height = 512
+    // a bare name ('a', 'b', …) is a face from Stork's free library; anything with a slash is an address of your own
+    let A = await loadPack(/[/:]/.test(opts.avatar) ? opts.avatar : LIBRARY + opts.avatar)
+    this.g = new GpuAvatar(canvas, A, { exactz: true, worker: true })
+    const idle = await loadPack(opts.assets || new URL('../assets/idle', import.meta.url).href)
+    // An avatar other than the first presenter carries a translation table: motion is always made for the first presenter's controls.
+    this.rt = A.rt_W ? { W: A.rt_W.slice(), pm: A.rt_pred_mean.slice(), gain: A.rt_gain.slice(), mean: A.rt_mean.slice() } : null
+    this.rest = (A.rt_rest || idle.rest).slice(); this.eyeOpen = (A.rt_eye_open || idle.eye_open).slice(); this.eyeClosed = (A.rt_eye_closed || idle.eye_closed).slice()
+    this.KE = this.eyeOpen.length; this.head = idle.head; this.nHead = idle.__shape.head[0]
+    this.bytes = A.__bytes; const png = (v) => URL.createObjectURL(new Blob([v.slice()], { type: 'image/png' })), wm = A.wm_pill_png ? [png(A.wm_pill_png), png(A.wm_bird_png), A.wm_meta.slice()] : null; A = null
+    // motion: { local: true | address } runs the small model in this page (nothing leaves the device); { server: 'wss://…' } asks a motion server
+    const mo = opts.motion || { local: true }
+    this.motionSrc = mo.push ? mo : mo.local ? new LocalMotion(mo.local === true ? new URL('../assets/motion', import.meta.url).href : mo.local, { rest: idle.rest.slice() }) : null
+    if (wm) {   // free avatars carry the "Powered by stork.ai" mark in the file itself; your own, licensed avatar files have none
+      await this.g.setWatermark(...wm)
+      const hit = (e) => { const r = canvas.getBoundingClientRect(), k = 512 / r.width, x = (e.clientX - r.left) * k, y = (e.clientY - r.top) * k, [px, py, pw, ph] = this.g.wmLink; return x >= px && x <= px + pw && y >= py && y <= py + ph }
+      canvas.addEventListener('click', (e) => { if (hit(e)) window.open(MARK_LINK, '_blank', 'noopener') })
+      canvas.addEventListener('mousemove', (e) => { canvas.style.cursor = hit(e) ? 'pointer' : '' })
+    }
+    await this.g.workerUp()
+    this.bs = new Float32Array(KM + this.KE); this.mouth = new Float32Array(KM); this.tmp = new Float32Array(KM)
+    this.frames = new Map(); this.speaking = null; this.blend = 0; this.lastMouth = this.rest.slice()
+    this.t0 = performance.now(); this.shown = -1; this.nextBlink = 40; this.headI = Math.floor(Math.random() * (this.nHead - 600)); this.stats = { drawn: 0, late: 0 }
+    this._tick = this._tick.bind(this); this.alive = true; requestAnimationFrame(this._tick)
+  }
+
+  _retarget(m) {   // first presenter's 16 mouth controls -> this avatar's
+    if (!this.rt) return m
+    const { W, pm, gain, mean } = this.rt, o = this.tmp
+    for (let j = 0; j < KM; j++) { let s = W[KM * KM + j]; for (let i = 0; i < KM; i++) s += m[i] * W[i * KM + j]; o[j] = mean[j] + (s - pm[j]) * gain[j] }
+    return o
+  }
+
+  _tick() {
+    if (!this.alive) return
+    const i = Math.floor((performance.now() - this.t0) / 1000 * FPS)
+    if (i !== this.shown) {
+      this.shown = i
+      // mouth: the speech frame due now if it has arrived, else ease back to rest
+      let m = null; const sp = this.speaking
+      if (sp) { const f = Math.floor((sp.ctx.currentTime - sp.tPlay) * FPS) + 1; if (f >= 0) { m = this.frames.get(f) || null; if (m) this.stats.drawn++; else if (sp.sent) this.stats.late++; for (const k of this.frames.keys()) { if (k < f - 2) this.frames.delete(k); else break } } }
+      if (m) { this.lastMouth = this._retarget(m).slice(); this.blend = Math.min(1, this.blend + 0.34) } else this.blend = Math.max(0, this.blend - 0.2)
+      for (let j = 0; j < KM; j++) this.bs[j] = this.rest[j] + this.blend * (this.lastMouth[j] - this.rest[j])
+      // eyes: a blink is four frames (closing, closed, opening, nearly open), every 2.5 to 5 seconds
+      const b = i - this.nextBlink, w = b >= 0 && b < 4 ? [0.55, 1, 0.75, 0.25][b] : 0; if (b >= 4) this.nextBlink = i + 62 + Math.floor(Math.random() * 63)
+      for (let k = 0; k < this.KE; k++) this.bs[KM + k] = this.eyeOpen[k] + w * (this.eyeClosed[k] - this.eyeOpen[k])
+      // head: a looping track of real head movement
+      this.headI = this.headI + 1 < this.nHead ? this.headI + 1 : 50
+      this.g.frame(this.bs, this.head.subarray(this.headI * 7, this.headI * 7 + 7))
+    }
+    requestAnimationFrame(this._tick)
+  }
+
+  /** source: a MediaStream or one audio track (microphone, WebRTC, a voice agent), an <audio>/<video> element, or an AudioBuffer. Resolves when it ends (never, for a stream; call stop()). */
+  async speak(source, { seconds } = {}) {
+    this.stop()
+    if (typeof MediaStreamTrack !== 'undefined' && source instanceof MediaStreamTrack) source = new MediaStream([source])
+    const AC = window.AudioContext || window.webkitAudioContext, ctx = this.ctx || (this.ctx = new AC({ sampleRate: 16000 })); if (ctx.state !== 'running') await ctx.resume()
+    const motion = this.motionSrc || new ServerMotion(this.opts.motion.server)
+    await motion.open(); const delay = this.opts.delay || motion.delay || 0.7
+    let node, ended = null
+    if (source instanceof AudioBuffer) { node = ctx.createBufferSource(); node.buffer = source; ended = new Promise((r) => { node.onended = r }) }
+    else if (source instanceof MediaStream) {
+      // Chrome only feeds a WebRTC stream into Web Audio while some media element is also playing it; this one is silent
+      const keep = this._keep || (this._keep = new Audio()); keep.muted = true; keep.srcObject = source; keep.play().catch(() => {})
+      node = ctx.createMediaStreamSource(source)
+    }
+    else { node = this._elNode && this._el === source ? this._elNode : (this._el = source, this._elNode = ctx.createMediaElementSource(source)); ended = new Promise((r) => source.addEventListener('ended', r, { once: true })) }
+    const proc = ctx.createScriptProcessor(1024, 1, 1), dl = ctx.createDelay(3); dl.delayTime.value = delay
+    const sp = this.speaking = { ctx, motion, node, proc, dl, tPlay: Infinity, sent: 0 }; this.frames.clear(); this.stats = { drawn: 0, late: 0 }
+    motion.onFrames = (f0, v) => { if (this.speaking !== sp) return; for (let i = 0; i < v.length / KM; i++) this.frames.set(f0 + i, v.slice(i * KM, (i + 1) * KM)) }
+    proc.onaudioprocess = (e) => {
+      const d = e.inputBuffer.getChannelData(0); e.outputBuffer.getChannelData(0).set(d)        // pass the sound through; it is heard `delay` later, in step with the lips
+      if (sp.tPlay === Infinity) sp.tPlay = e.playbackTime + delay                              // sample 0 of the stream is heard at this audio-clock time
+      motion.push(d); sp.sent += d.length
+    }
+    node.connect(proc); proc.connect(dl); dl.connect(ctx.destination)
+    if (source instanceof AudioBuffer) node.start(); else if (source.play) { try { await source.play() } catch (e) {} }
+    if (seconds) ended = new Promise((r) => setTimeout(r, seconds * 1000))
+    if (!ended) return
+    await ended; await new Promise((r) => setTimeout(r, (delay + 0.4) * 1000)); if (this.speaking === sp) this.stop()
+  }
+
+  stop() {
+    const sp = this.speaking; if (!sp) return
+    this.speaking = null
+    try { sp.proc.onaudioprocess = null; sp.node.disconnect(); sp.proc.disconnect(); setTimeout(() => { try { sp.dl.disconnect() } catch (e) {} }, 1500); if (sp.node.stop) sp.node.stop() } catch (e) {}
+    if (!this.motionSrc) sp.motion.close()
+  }
+
+  destroy() { this.stop(); this.alive = false; if (this.g.worker) this.g.worker.terminate() }
+}

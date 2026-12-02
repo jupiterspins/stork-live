@@ -1,0 +1,40 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Stork Live — example</title>
+<style>body{background:#0f1115;color:#e6e6e6;font:15px system-ui;margin:24px;max-width:560px}canvas{width:min(512px,92vw);aspect-ratio:1;border-radius:12px;display:block;background:#000}
+button,select{margin:12px 8px 0 0;padding:9px 16px;font-size:15px;border-radius:8px;border:1px solid #333;background:#1b1f27;color:#e6e6e6}#s{margin-top:12px;white-space:pre-wrap;font:12px ui-monospace,monospace;color:#9aa}</style>
+<canvas id="c"></canvas>
+<div id="faces"></div>
+<button id="say">Speak a sample sentence</button><button id="mic">Talk to her (microphone)</button><button id="stop">Stop</button>
+<div id="s">loading…</div>
+<script type="module">
+import { StorkLive } from '../src/stork-live.js'
+const Q = new URLSearchParams(location.search), $ = (i) => document.getElementById(i), say = (t) => { $('s').textContent = t }
+const server = Q.get('server')   // optional: your own motion server, ?motion=server&server=wss://…
+try {
+  const t0 = performance.now()
+  const live = window.live = await StorkLive.mount($('c'), { avatar: Q.get('face') && Q.get('face') !== 'a' ? Q.get('face') : 'avatars/a', motion: Q.get('motion') === 'server' ? { server } : { local: true }, delay: Q.get('delay') ? +Q.get('delay') : undefined })
+  say(`ready in ${Math.round(performance.now() - t0)} ms — avatar ${(live.bytes / 1e6).toFixed(1)} MB unpacked. She idles on her own; press a button.`)
+  let sample = null
+  $('say').onclick = async () => { const AC = window.AudioContext || window.webkitAudioContext; live.ctx = live.ctx || new AC({ sampleRate: 16000 }); sample = sample || await live.ctx.decodeAudioData(await (await fetch('sample.wav')).arrayBuffer()); say('speaking…'); await live.speak(sample); say('done — frames drawn ' + live.stats.drawn + ', late ' + live.stats.late) }
+  $('mic').onclick = async () => { try { const st = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: false } }); say('listening — use headphones; press Stop to end'); window.__mic = st; live.speak(st) } catch (e) { say('microphone: ' + e.message) } }
+  $('stop').onclick = () => { live.stop(); if (window.__mic) window.__mic.getTracks().forEach((t) => t.stop()); say('stopped') }
+  for (const f of ['a', 'b', 'c', 'd']) { const b = document.createElement('button'); b.textContent = 'Presenter ' + f.toUpperCase(); b.onclick = () => { const q = new URLSearchParams(location.search); q.set('face', f); location.search = q }; $('faces').appendChild(b) }
+  window.__ready = true
+  if (Q.get('auto') === '1') {   // self-check for browsers nobody is driving: how fast it draws and how fast the lip model runs, sent to the test server
+    const r = { ua: navigator.userAgent, face: Q.get('face') || 'a', ready_ms: Math.round(performance.now() - t0) }
+    try {
+      const f0 = live.shown, n0 = performance.now(); let raf = 0; const cnt = () => { raf++; if (performance.now() - n0 < 3000) requestAnimationFrame(cnt) }; requestAnimationFrame(cnt)
+      await new Promise((res) => setTimeout(res, 3100)); r.screen_fps = Math.round(raf / 3); r.avatar_fps = Math.round((live.shown - f0) / 3.1)
+      const OC = window.OfflineAudioContext || window.webkitOfflineAudioContext, buf = await new OC(1, 16000, 16000).decodeAudioData(await (await fetch('sample.wav')).arrayBuffer()), pcm = buf.getChannelData(0)
+      const m = live.motionSrc; await m.open(); let frames = 0; m.onFrames = (f, v) => { frames += v.length / 16 }; const t1 = performance.now(); for (let i = 0; i + 1024 <= pcm.length; i += 1024) m.push(pcm.subarray(i, i + 1024))
+      r.lip_frames = frames; r.lip_ms_per_second_of_speech = Math.round((performance.now() - t1) / buf.duration * 10) / 10; m.onFrames = null
+    } catch (e) { r.error = String(e) }
+    say('self-check: ' + JSON.stringify(r)); if (Q.get('report')) fetch(Q.get('report'), { method: 'POST', body: JSON.stringify(r) }).catch(() => {})
+  }
+  window.__test = async () => {     // automated check: alive while idle, then speaks the sample
+    const c = $('c'), gl = live.g.gl, px = () => { const p = new Uint8Array(512 * 512 * 4); gl.readPixels(0, 0, 512, 512, gl.RGBA, gl.UNSIGNED_BYTE, p); return p }
+    const a = px(); await new Promise((r) => setTimeout(r, 1200)); const b = px(); let d = 0; for (let i = 0; i < a.length; i += 16) d += Math.abs(a[i] - b[i])
+    const AC = window.AudioContext || window.webkitAudioContext; live.ctx = live.ctx || new AC({ sampleRate: 16000 }); const buf = await live.ctx.decodeAudioData(await (await fetch('sample.wav')).arrayBuffer())
+    await live.speak(buf); return { idle_picture_changes: d > 1000, frames_drawn: live.stats.drawn, frames_late: live.stats.late, of: Math.round(buf.duration * 25) }
+  }
+} catch (e) { say('ERROR: ' + (e.message || e)); window.__error = String(e) }
+</script>

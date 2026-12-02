@@ -1,0 +1,125 @@
+# Stork Live
+
+A talking avatar that the browser draws itself.
+
+The avatar is a file of about 8 MB. Once it has loaded, the page needs 16 numbers per video frame to make it speak.
+There is no video stream and no rendering server.
+
+> Status: prototype, not yet published. Numbers below were measured on 2026-12-01 and 2026-12-02.
+
+## Use it
+
+```html
+<canvas id="avatar"></canvas>
+<script type="module">
+  import { StorkLive } from 'stork-live'      // npm install stork-live
+
+  // 'a', 'b', 'c', 'd' are faces from Stork's free library. No key, no account.
+  const live = await StorkLive.mount(document.getElementById('avatar'), { avatar: 'a' })
+
+  // lips follow any sound you give it: an <audio> element, a WebRTC track or stream, or an AudioBuffer
+  await live.speak(document.querySelector('audio'))
+</script>
+```
+
+In React:
+
+```jsx
+import { StorkLiveAvatar } from 'stork-live/react'
+<StorkLiveAvatar avatar="a" audio={agentAudioTrack} style={{ width: 360 }} />
+```
+
+For LiveKit, Pipecat and OpenAI Realtime see [docs/voice-agents.md](docs/voice-agents.md).
+
+Between calls to `speak` she blinks, moves her head and keeps her mouth at rest. That part needs nothing from a server.
+
+| Call | What it does |
+|---|---|
+| `StorkLive.mount(canvas, options)` | Loads the avatar and starts drawing. Returns when the first frame is on screen. |
+| `live.speak(source)` | Plays the sound and moves the lips in step with it. Resolves when the sound ends. |
+| `live.stop()` | Stops speaking; the avatar goes back to idling. |
+| `live.destroy()` | Stops drawing and frees the worker. |
+
+Options for `mount`:
+
+| Option | Meaning |
+|---|---|
+| `avatar` | A library face by name (`'a'`), or the address of your own avatar file (`…/name` for `name.json` + `name.bin`). |
+| `motion` | Default `{ local: true }`: a small model in the page, no server. `{ server: 'wss://…' }` uses a motion server instead. |
+| `delay` | Seconds the sound is held back so lips and voice line up. Default about 0.3 for the in-page model, 0.7 for a server. |
+
+## Where the mouth numbers come from
+
+Two interchangeable sources:
+
+- **A model in the page** (`src/local-motion.js`, the default). A network of 0.88 million parameters turns the sound into the 16 mouth numbers on the device, 155 ms ahead of what it shows. It is plain JavaScript: no WebAssembly and no ML runtime. Nothing leaves the device and there is nothing to pay per minute. The model file is 3.3 MB compressed.
+- **A motion server.** Speech goes up a WebSocket as it is spoken, the numbers come back. Useful when the page cannot run the model.
+
+Any avatar can be driven by either. Avatars other than the first presenter carry a small translation table, so one motion model serves every face.
+
+## Driving it from a voice agent
+
+`speak` takes whatever the agent's voice arrives as:
+
+```js
+// a WebRTC or LiveKit audio track
+await live.speak(new MediaStream([remoteAudioTrack]))
+
+// a text-to-speech reply fetched as a file
+const clip = await audioContext.decodeAudioData(await (await fetch(ttsUrl)).arrayBuffer())
+await live.speak(clip)
+```
+
+The avatar plays the sound itself, delayed by about a third of a second so the lips line up. Mute the original element or track so it is not heard twice.
+
+## In an app
+
+The renderer is a web page, so on iOS and Android it runs inside the system web view: `WKWebView` on iOS, `WebView` on Android, with the page and avatar files bundled in the app or loaded from a server. It needs WebGL2, which every phone from the last several years has.
+
+## Measured
+
+| | Result |
+|---|---|
+| Avatar download | 8.1 to 8.5 MB (compressed transfer) |
+| In-page motion model | 3.3 MB compressed; about 20 ms of processor time per second of speech |
+| Lip movement against FlashHead on 18 unseen clips | 0.71 for the in-page model; FlashHead agrees with itself at about 0.90 |
+| Draw rate, iPhone 15 Pro Max, Safari | 60 frames a second |
+| Draw rate, Pixel 6 Pro, Chrome | 60 frames a second |
+| Picture against the reference GPU renderer | 45 dB (compact file), 52 dB (full file) |
+
+## How it is built
+
+- The avatar is about 137,600 small 3D Gaussians. Half are attached to a face mesh of 478 tracked points plus a short skirt past the jawline; the rest carry hair, neck, shoulders and background.
+- 19 controls (16 mouth, 3 eyes) and 7 head-pose numbers set the mesh. Each Gaussian follows its triangle.
+- A tiny network turns the controls into 24 blend weights, which mix stored offsets for the Gaussians that move with the face.
+- The graphics chip does all of that in one vertex shader. JavaScript only moves the mesh and sorts the Gaussians back to front, in a worker.
+
+## Files
+
+| File | Purpose |
+|---|---|
+| `src/stork-live.js` | The public API, idle behaviour, audio timing. |
+| `src/gpu.js` | The WebGL2 renderer. |
+| `src/order.js`, `src/orderWorker.js` | Back-to-front draw order, off the main thread. |
+| `src/pack.js` | Loader for avatar and model packs. |
+| `src/local-motion.js` | The in-page motion model. |
+| `assets/idle.*` | Head-movement track, resting mouth, eye shapes. |
+| `assets/motion.*` | The in-page motion model's weights. |
+| `examples/` | A page with a sample sentence and a microphone demo. |
+
+## Free and paid
+
+| | Price | What it is |
+|---|---|---|
+| Free | $0 | Stork's presenter library. Unlimited minutes and viewers, no account, no key. The picture carries "Powered by stork.ai", with Stork's bird landing on it |
+| Your own avatar | $29 a month, flat | A face of your own, from a photo or made for you, without the Stork name. Any traffic |
+
+The mark is part of the free avatar file, and free avatars may only be shown with it. Avatar files say they are AI-generated (`__format.ai_generated`); in the EU, people must also be told when they are talking to an AI, which is the page owner's job once the Stork mark is gone.
+
+## The avatar file format
+
+Version 1 is frozen. A file made today will be read by every later version of this client, and you may host avatar files yourself.
+
+## Licence
+
+Apache-2.0 for the code in this folder. Avatar files are licensed separately: free library avatars carry the Stork mark inside the file and may be used only with the mark showing; your own avatar files have no mark.

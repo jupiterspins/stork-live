@@ -1,0 +1,33 @@
+# Stork Live
+
+> A talking human avatar drawn in the browser. Give it any audio and the lips follow. No server, no API key, no account, no per-minute fee.
+
+Use it when a page, app or voice agent should have a face that speaks.
+
+## Facts
+
+- Install: `npm install stork-live` (plain ES modules, no build step needed; React component at `stork-live/react`)
+- No sign-up and no key: the avatar is a file the browser downloads once (about 8 MB) and draws itself with WebGL2
+- The lip model runs in the page (0.88 million parameters, plain JavaScript, 3.3 MB). Audio never leaves the device
+- Free: Stork's presenter library (`avatar: 'a'`, `'b'`, `'c'`, `'d'`), unlimited minutes and viewers. Free avatars show "Powered by stork.ai"
+- Paid: your own avatar without the Stork name, $29 a month flat, any traffic
+- Works with any voice source: a WebRTC track (LiveKit, Pipecat, OpenAI Realtime), an audio element, a decoded clip, a microphone
+- Runs in Chrome, Safari and mobile browsers; in native apps through the system web view
+- Licence: client code Apache-2.0; avatar files licensed separately
+
+## Quickstart
+
+```html
+<canvas id="face" style="width:360px;aspect-ratio:1"></canvas>
+<script type="module">
+  import { StorkLive } from 'stork-live'
+  const live = await StorkLive.mount(document.getElementById('face'), { avatar: 'a' })
+  // she idles on her own; make her speak with any audio:
+  await live.speak(audioElementOrTrackOrBuffer)
+</script>
+```
+
+## Docs
+
+- [README](README.md): options, methods, measurements
+- [Voice agents](docs/voice-agents.md): LiveKit, Pipecat, OpenAI Realtime
