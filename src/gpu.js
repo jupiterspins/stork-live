@@ -182,7 +182,11 @@ export class GpuAvatar {
     if (opt.worker) {
       const wu = new URL('./orderWorker.js', import.meta.url)
       // a page may not start a worker from another site (a CDN, say), so in that case start one that imports it
-      try { this.worker = new Worker(wu, { type: 'module' }) } catch (e) { this.worker = new Worker(URL.createObjectURL(new Blob([`import ${JSON.stringify(wu.href)}`], { type: 'text/javascript' })), { type: 'module' }) }
+      // Chrome refuses at once and Firefox only reports it later, after the arrays below have been handed over, so decide up front.
+      const viaImport = () => new Worker(URL.createObjectURL(new Blob([`import ${JSON.stringify(wu.href)}`], { type: 'text/javascript' })), { type: 'module' })
+      if (wu.origin !== self.location.origin) this.worker = viaImport()
+      else try { this.worker = new Worker(wu, { type: 'module' }) } catch (e) { this.worker = viaImport() }
+      this.worker.onerror = (e) => { const err = new Error('Stork Live could not start its worker' + (e && e.message ? ': ' + e.message : '')); if (this.onWorkerFailed) this.onWorkerFailed(err); else this.workerFailed = err }
       this.worker.postMessage({ init: ord }, [ord.tid.buffer, ord.bary.buffer, ord.f_off.buffer, ord.r_pos.buffer, ord.r_w.buffer, ord.act.buffer, ord.Bz.buffer])
       this.worker.onmessage = (e) => {
         const m = e.data; if (m.ready) { this.workerReady = true; if (this.onWorkerReady) this.onWorkerReady(); return }
@@ -282,7 +286,7 @@ export class GpuAvatar {
   // resolves once the order for the most recently requested frame has been applied
   settle() { return new Promise((res) => { if (!this.worker || !this.busy) return res(); (this.waiters = this.waiters || []).push(res) }) }
   // resolves when the background worker is up (the first frame drawn after this requests the first order)
-  workerUp() { return new Promise((res) => { if (!this.worker || this.workerReady) return res(); this.onWorkerReady = res }) }
+  workerUp() { return new Promise((res, rej) => { if (!this.worker || this.workerReady) return res(); if (this.workerFailed) return rej(this.workerFailed); this.onWorkerReady = res; this.onWorkerFailed = rej }) }
 
   // The mark a free avatar carries: a "Powered by stork.ai" lockup, bottom right, and Stork's bird, which flies in over the picture,
   // lands on the lockup's orange disc, and every so often takes off and comes back. Both images come from the avatar file.

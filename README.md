@@ -97,6 +97,7 @@ The renderer is a web page, so on iOS and Android it runs inside the system web 
 | Lip movement against FlashHead on 18 unseen clips | 0.71 for the in-page model; FlashHead agrees with itself at about 0.90 |
 | Draw rate, iPhone 15 Pro Max, Safari | 60 frames a second |
 | Draw rate, Pixel 6 Pro, Chrome | 60 frames a second |
+| Firefox 161 on a Mac (from 0.1.2) | Draws at the screen's rate; every lip frame on time |
 | Picture against the reference GPU renderer | 45 dB (compact file), 52 dB (full file) |
 
 ## How it is built

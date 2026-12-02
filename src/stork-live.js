@@ -114,7 +114,11 @@ export class StorkLive {
     motion.onFrames = (f0, v) => { if (this.speaking !== sp) return; for (let i = 0; i < v.length / KM; i++) this.frames.set(f0 + i, v.slice(i * KM, (i + 1) * KM)) }
     proc.onaudioprocess = (e) => {
       const d = e.inputBuffer.getChannelData(0); e.outputBuffer.getChannelData(0).set(d)        // pass the sound through; it is heard `delay` later, in step with the lips
-      if (sp.tPlay === Infinity) sp.tPlay = e.playbackTime + delay                              // sample 0 of the stream is heard at this audio-clock time
+      if (sp.tPlay === Infinity) {
+        // Chrome hands over each block 64 ms ahead of the audio clock, Firefox about 8 ms. Hold the sound back by the difference, so the lips have the same head start everywhere.
+        const d = delay + Math.min(0.1, Math.max(0, 0.064 - (e.playbackTime - ctx.currentTime)))
+        dl.delayTime.value = d; sp.tPlay = e.playbackTime + d                                  // sample 0 of the stream is heard at this audio-clock time
+      }
       motion.push(d); sp.sent += d.length
     }
     node.connect(proc); proc.connect(dl); dl.connect(ctx.destination)
