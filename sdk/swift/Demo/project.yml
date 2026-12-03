@@ -1,0 +1,35 @@
+# The Xcode project for the demo app is generated from this file:  xcodegen generate   (brew install xcodegen)
+# Signing: pass your team on the command line, e.g.  xcodebuild ... DEVELOPMENT_TEAM=XXXXXXXXXX -allowProvisioningUpdates
+name: StorkLiveDemo
+options:
+  bundleIdPrefix: ai.stork
+  deploymentTarget:
+    iOS: "16.0"
+packages:
+  StorkLive:
+    path: ..
+targets:
+  StorkLiveDemo:
+    type: application
+    platform: iOS
+    sources: [StorkLiveDemo]
+    dependencies:
+      - package: StorkLive
+        product: StorkLive
+    info:
+      path: StorkLiveDemo/Info.plist
+      properties:
+        CFBundleDisplayName: Stork Live
+        CFBundleShortVersionString: "0.1"
+        CFBundleVersion: "1"
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIRequiresFullScreen: true
+        ITSAppUsesNonExemptEncryption: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ai.stork.livedemo
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_VERSION: "5.0"
+        GENERATE_INFOPLIST_FILE: NO

@@ -2,12 +2,16 @@
 // Per frame the processor does the mesh, the blend weights and the sort (AvatarRig); the graphics chip does the rest in three passes:
 //   1. mix the stored offsets into a small half-float texture,
 //   2. place, offset, project and blend every Gaussian, back to front, into a half-float picture,
-//   3. copy the picture to an 8-bit target.
+//   3. copy the picture to an 8-bit target, with the mark of a free avatar composited on top.
+// `frame(bs:pose:)` draws one picture offscreen and waits for it. A live view uses `drawLive`, which never waits: per-frame data lives in a
+// small ring of buffers and the draw order is worked out on a background queue, each frame drawn with the newest order that has arrived.
 import Foundation
 import Metal
+import QuartzCore
 import CoreGraphics
 
-public final class AvatarRenderer {
+// Safe to hand between threads: what several threads touch (slots, draw orders) is guarded by a lock. Drawing calls themselves come from one thread at a time.
+public final class AvatarRenderer: @unchecked Sendable {
     public struct Options {
         /// Add each moving Gaussian's depth offset before sorting (the web client runs with this on).
         public var exactZ = true
@@ -49,13 +53,47 @@ public final class AvatarRenderer {
     public var options: Options
     public private(set) var lastTimings = Timings()
 
-    private let rig: AvatarRig
+    /// True when the avatar file carries the "Powered by stork.ai" mark (every free library face does). The mark is then always drawn: there is no switch.
+    public var hasMark: Bool { watermark != nil }
+    /// The mark's lockup in picture pixels from the top left; a tap or click inside it should open `markLink`.
+    public var markLinkRect: CGRect? { watermark?.linkRect }
+    public static let markLink = Watermark.link
+    /// For the parity tools only: draw the mark as it looks this many seconds after it appeared, instead of by the clock.
+    @_spi(Testing) public var markTimeOverride: Double? = nil
+
+    let rig: AvatarRig
     private let queue: MTLCommandQueue
+    private let library: MTLLibrary
     private let pOff: MTLRenderPipelineState, pDraw: MTLRenderPipelineState, pCopy: MTLRenderPipelineState
-    private let statBuf: MTLBuffer, triBuf: MTLBuffer, orderBuf: MTLBuffer, ckBuf: MTLBuffer, uniBuf: MTLBuffer, readBuf: MTLBuffer
+    private var pPresent: [UInt: MTLRenderPipelineState] = [:]
+    private let statBuf: MTLBuffer, readBuf: MTLBuffer
     private let tB: MTLTexture, tOff: MTLTexture, tImg: MTLTexture, tOut: MTLTexture
     private let oH: Int
     private var frameIndex = 0
+
+    // What the processor writes for one frame. A frame in flight on the graphics chip keeps its slot until it is drawn.
+    private final class Slot {
+        let tri: MTLBuffer, ck: MTLBuffer, uni: MTLBuffer
+        let wm: MTLTexture?
+        var wmState: Watermark.State? = nil
+        var busy = false
+        init(tri: MTLBuffer, ck: MTLBuffer, uni: MTLBuffer, wm: MTLTexture?) { self.tri = tri; self.ck = ck; self.uni = uni; self.wm = wm }
+    }
+    // A draw order. The sorter writes into one that no frame is using, then it becomes the current one.
+    private final class Order {
+        let buf: MTLBuffer
+        var uses = 0, seq = -1
+        init(_ b: MTLBuffer) { buf = b }
+    }
+    private var slots: [Slot] = []
+    private var orders: [Order] = []
+    private var current: Order? = nil
+    private var sortBusy = false
+    private var lastSortMs = 0.0
+    private let lock = NSLock()
+    private let sortQueue = DispatchQueue(label: "ai.stork.live.order", qos: .userInteractive)
+    private let watermark: Watermark?
+    private let markStart = CACurrentMediaTime()
 
     private struct FrameUniforms {
         var r0 = SIMD4<Float>(repeating: 0), r1 = SIMD4<Float>(repeating: 0), r2 = SIMD4<Float>(repeating: 0)
@@ -124,14 +162,24 @@ public final class AvatarRenderer {
         }
         tOff = try target(1024, oH, .rgba16Float); tImg = try target(rig.SIZE, rig.SIZE, .rgba16Float); tOut = try target(rig.SIZE, rig.SIZE, .rgba8Unorm)
 
-        // ---- per-frame data: 8 x vec4 per triangle (uTri), the draw order, the blend weights (uCk), the uniforms
-        guard let tbuf = dev.makeBuffer(length: max(rig.NT, 1) * 32 * 4, options: .storageModeShared), let ob = dev.makeBuffer(length: N * 4, options: .storageModeShared),
-              let cb = dev.makeBuffer(length: 96 * 16, options: .storageModeShared), let ub = dev.makeBuffer(length: MemoryLayout<FrameUniforms>.stride, options: .storageModeShared),
-              let rb = dev.makeBuffer(length: rig.SIZE * rig.SIZE * 4, options: .storageModeShared)
-        else { throw RenderError.metal("no memory for the frame buffers") }
-        triBuf = tbuf; orderBuf = ob; ckBuf = cb; uniBuf = ub; readBuf = rb
-        memset(tbuf.contents(), 0, tbuf.length)
-        let ord = ob.contents().bindMemory(to: UInt32.self, capacity: N); for i in 0..<N { ord[i] = UInt32(i) }
+        // ---- the mark of a free avatar, and per-frame data in a ring of three: 8 x vec4 per triangle (uTri), the blend weights (uCk), the uniforms, the mark's picture
+        watermark = try Watermark(pack: A, size: rig.SIZE)
+        guard let rb = dev.makeBuffer(length: rig.SIZE * rig.SIZE * 4, options: .storageModeShared) else { throw RenderError.metal("no memory for the frame buffers") }
+        readBuf = rb
+        for _ in 0..<3 {
+            guard let tbuf = dev.makeBuffer(length: max(rig.NT, 1) * 32 * 4, options: .storageModeShared), let cb = dev.makeBuffer(length: 96 * 16, options: .storageModeShared),
+                  let ub = dev.makeBuffer(length: MemoryLayout<FrameUniforms>.stride, options: .storageModeShared)
+            else { throw RenderError.metal("no memory for the frame buffers") }
+            memset(tbuf.contents(), 0, tbuf.length)
+            var wt: MTLTexture? = nil
+            if watermark != nil {
+                let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: rig.SIZE, height: rig.SIZE, mipmapped: false)
+                d.usage = .shaderRead; d.storageMode = AvatarRenderer.uploadStorage(dev)
+                guard let t = dev.makeTexture(descriptor: d) else { throw RenderError.metal("no memory for the mark") }
+                wt = t
+            }
+            slots.append(Slot(tri: tbuf, ck: cb, uni: ub, wm: wt))
+        }
 
         // ---- programs
         let lib: MTLLibrary
@@ -148,53 +196,169 @@ public final class AvatarRenderer {
         }
         pOff = try pipeline("vs_full", "fs_off", .rgba16Float, blend: false)
         pDraw = try pipeline("vs_splat", "fs_splat", .rgba16Float, blend: true)
-        pCopy = try pipeline("vs_full", "fs_copy", .rgba8Unorm, blend: false)
+        pCopy = try pipeline("vs_full", watermark != nil ? "fs_copy_mark" : "fs_copy", .rgba8Unorm, blend: false)
+        library = lib
     }
 
     /// Draws one frame into the renderer's own 8-bit picture and waits until it is drawn.
     /// `bs`: the controls (mouth numbers, then eye numbers). `pose`: 7 head-pose numbers (3 rotation, 3 translation, 1 scale), zeros for the canonical pose.
     public func frame(bs: [Float], pose: [Float]) throws {
         let t0 = DispatchTime.now().uptimeNanoseconds
-        let sort = frameIndex % max(1, options.sortEvery) == 0
-        frameIndex += 1
-        rig.update(bs: bs, pose: pose, exactZ: options.exactZ, sort: sort,
-                   td: triBuf.contents().bindMemory(to: Float.self, capacity: rig.NT * 32), order: orderBuf.contents().bindMemory(to: UInt32.self, capacity: rig.N))
-        rig.ck.withUnsafeBytes { ckBuf.contents().copyMemory(from: $0.baseAddress!, byteCount: 96 * 16) }
+        guard let slot = takeSlot() else { throw RenderError.metal("frames are still being drawn; do not mix frame() with a live view") }
+        let seq = frameIndex; frameIndex += 1
+        prepare(slot, bs, pose)
+        if seq % max(1, options.sortEvery) == 0 || current == nil {
+            let input = rig.sortInput(td: UnsafePointer(slot.tri.contents().bindMemory(to: Float.self, capacity: rig.NT * 32)))
+            try sortQueue.sync { try self.sortNow(input, seq) }
+        }
+        let order = holdOrder()!
+        let t1 = DispatchTime.now().uptimeNanoseconds
+        guard let cmd = queue.makeCommandBuffer() else { release(slot, order); throw RenderError.metal("no command buffer") }
+        do { try encode(cmd, slot, order) } catch { release(slot, order); throw error }
+        // ---- bring the picture back for readRGBA()
+        guard let bl = cmd.makeBlitCommandEncoder() else { release(slot, order); throw RenderError.metal("no encoder") }
+        bl.copy(from: tOut, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0), sourceSize: MTLSize(width: size, height: size, depth: 1),
+                to: readBuf, destinationOffset: 0, destinationBytesPerRow: size * 4, destinationBytesPerImage: size * size * 4)
+        bl.endEncoding()
+        cmd.commit(); cmd.waitUntilCompleted()
+        release(slot, order)
+        if let e = cmd.error { throw RenderError.metal("frame failed: \(e)") }
+        let t2 = DispatchTime.now().uptimeNanoseconds
+        lastTimings = Timings(cpu: Double(t1 - t0) / 1e6, gpu: Double(t2 - t1) / 1e6)
+    }
+
+    // MARK: live drawing (StorkLiveView)
+
+    struct LiveReport {
+        var cpuMs = 0.0        // on the calling thread: mesh, blend weights, the mark, encoding
+        var gpuMs = 0.0        // the graphics chip's own time for this frame
+        var frameMs = 0.0      // from the start of the call until the frame was drawn
+        var sortMs = 0.0       // the newest background sort
+        var orderLag = 0       // how many frames old the draw order was
+        var failed = false
+    }
+
+    /// Draws one frame to `target` (a drawable's texture) and returns at once; `done` is called on another thread when the frame has been drawn.
+    /// Returns false, having drawn nothing, when three frames are already waiting for the graphics chip.
+    func drawLive(bs: [Float], pose: [Float], target: MTLTexture, present: MTLDrawable?, snapshot: ((CGImage?) -> Void)?, done: @escaping (LiveReport) -> Void) -> Bool {
+        let t0 = CACurrentMediaTime()
+        guard let slot = takeSlot() else { return false }
+        let seq = frameIndex; frameIndex += 1
+        prepare(slot, bs, pose)
+        let input = rig.sortInput(td: UnsafePointer(slot.tri.contents().bindMemory(to: Float.self, capacity: rig.NT * 32)))
+        if current == nil {                      // the first frame waits for its order, so no picture is ever drawn unsorted
+            do { try sortQueue.sync { try self.sortNow(input, seq) } } catch { release(slot, nil); return false }
+        } else {
+            lock.lock(); let start = !sortBusy; if start { sortBusy = true }; lock.unlock()
+            if start { sortQueue.async { try? self.sortNow(input, seq); self.lock.lock(); self.sortBusy = false; self.lock.unlock() } }
+        }
+        let order = holdOrder()!
+        var report = LiveReport(); report.orderLag = seq - order.seq
+        lock.lock(); report.sortMs = lastSortMs; lock.unlock()
+        guard let cmd = queue.makeCommandBuffer(), (try? encode(cmd, slot, order)) != nil else { release(slot, order); return false }
+        var shot: MTLBuffer? = nil
+        if snapshot != nil, let b = device.makeBuffer(length: size * size * 4, options: .storageModeShared), let bl = cmd.makeBlitCommandEncoder() {
+            bl.copy(from: tOut, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0), sourceSize: MTLSize(width: size, height: size, depth: 1),
+                    to: b, destinationOffset: 0, destinationBytesPerRow: size * 4, destinationBytesPerImage: size * size * 4)
+            bl.endEncoding(); shot = b
+        }
+        // ---- the finished picture, scaled to fit the view (a centred square), as a browser scales the canvas element
+        let dp = MTLRenderPassDescriptor(); dp.colorAttachments[0].texture = target; dp.colorAttachments[0].loadAction = .clear; dp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1); dp.colorAttachments[0].storeAction = .store
+        guard let pp = presentPipeline(target.pixelFormat), let ep = cmd.makeRenderCommandEncoder(descriptor: dp) else { release(slot, order); return false }
+        let side = Double(min(target.width, target.height))
+        ep.setViewport(MTLViewport(originX: (Double(target.width) - side) / 2, originY: (Double(target.height) - side) / 2, width: side, height: side, znear: 0, zfar: 1))
+        ep.setRenderPipelineState(pp); ep.setFragmentTexture(tOut, index: 0); ep.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3); ep.endEncoding()
+        if let d = present { cmd.present(d) }
+        let n = size
+        cmd.addCompletedHandler { [weak self] cb in
+            self?.release(slot, order)
+            report.gpuMs = max(0, cb.gpuEndTime - cb.gpuStartTime) * 1000; report.frameMs = (CACurrentMediaTime() - t0) * 1000; report.failed = cb.error != nil
+            if let snapshot = snapshot { snapshot(shot.flatMap { AvatarRenderer.image(Data(bytes: $0.contents(), count: n * n * 4), n) }) }
+            done(report)
+        }
+        report.cpuMs = (CACurrentMediaTime() - t0) * 1000
+        cmd.commit()
+        return true
+    }
+
+    // MARK: one frame's work
+
+    private func takeSlot() -> Slot? {
+        lock.lock(); defer { lock.unlock() }
+        guard let s = slots.first(where: { !$0.busy }) else { return nil }
+        s.busy = true; return s
+    }
+    private func holdOrder() -> Order? {
+        lock.lock(); defer { lock.unlock() }
+        current?.uses += 1; return current
+    }
+    private func release(_ slot: Slot, _ order: Order?) {
+        lock.lock(); slot.busy = false; if let o = order { o.uses -= 1 }; lock.unlock()
+    }
+
+    /// Runs on the sort queue: works out the order for `input` in a buffer no frame is using, then makes it the current one.
+    private func sortNow(_ input: AvatarRig.SortInput, _ seq: Int) throws {
+        let t0 = CACurrentMediaTime()
+        lock.lock()
+        var o = orders.first(where: { $0.uses == 0 && $0 !== current })
+        lock.unlock()
+        if o == nil {
+            guard let b = device.makeBuffer(length: rig.N * 4, options: .storageModeShared) else { throw RenderError.metal("no memory for the draw order") }
+            o = Order(b)
+            lock.lock(); orders.append(o!); lock.unlock()
+        }
+        rig.sort(input, into: o!.buf.contents().bindMemory(to: UInt32.self, capacity: rig.N))
+        lock.lock(); o!.seq = seq; current = o; lastSortMs = (CACurrentMediaTime() - t0) * 1000; lock.unlock()
+    }
+
+    /// The processor's share: mesh, blend weights, uniforms and (when it has changed) the mark's picture, written into the frame's slot.
+    private func prepare(_ slot: Slot, _ bs: [Float], _ pose: [Float]) {
+        rig.update(bs: bs, pose: pose, exactZ: options.exactZ, td: slot.tri.contents().bindMemory(to: Float.self, capacity: rig.NT * 32))
+        rig.ck.withUnsafeBytes { slot.ck.contents().copyMemory(from: $0.baseAddress!, byteCount: 96 * 16) }
         let R = rig.R
         var u = FrameUniforms()
         u.r0 = SIMD4(R[0], R[3], R[6], 0); u.r1 = SIMD4(R[1], R[4], R[7], 0); u.r2 = SIMD4(R[2], R[5], R[8], 0)   // gpu.js uploads R row-major with transpose = true
         u.tw = SIMD4(Float(rig.twx), Float(rig.twy), Float(rig.twz), 0)
         u.size = Float(rig.SIZE); u.c = Float(rig.C); u.d = Float(rig.D); u.s = Float(rig.sc)
-        uniBuf.contents().copyMemory(from: &u, byteCount: MemoryLayout<FrameUniforms>.stride)
-        let t1 = DispatchTime.now().uptimeNanoseconds
+        slot.uni.contents().copyMemory(from: &u, byteCount: MemoryLayout<FrameUniforms>.stride)
+        if let wm = watermark, let tex = slot.wm {
+            let t = markTimeOverride ?? (CACurrentMediaTime() - markStart), state = Watermark.state(t)
+            if state == .fly || slot.wmState != state || markTimeOverride != nil {   // redrawn only while the bird flies or when the state changes
+                let n = size
+                wm.draw(t) { bytes, rowBytes in tex.replace(region: MTLRegionMake2D(0, 0, n, n), mipmapLevel: 0, withBytes: bytes, bytesPerRow: rowBytes) }
+                slot.wmState = state
+            }
+        }
+    }
 
-        guard let cmd = queue.makeCommandBuffer() else { throw RenderError.metal("no command buffer") }
+    /// Passes 1 to 3: the finished 8-bit picture in `tOut`.
+    private func encode(_ cmd: MTLCommandBuffer, _ slot: Slot, _ order: Order) throws {
         // ---- pass 1: mix the offsets
         let d1 = MTLRenderPassDescriptor(); d1.colorAttachments[0].texture = tOff; d1.colorAttachments[0].loadAction = .dontCare; d1.colorAttachments[0].storeAction = .store
         guard let e1 = cmd.makeRenderCommandEncoder(descriptor: d1) else { throw RenderError.metal("no encoder") }
-        e1.setRenderPipelineState(pOff); e1.setFragmentTexture(tB, index: 0); e1.setFragmentBuffer(ckBuf, offset: 0, index: 0)
+        e1.setRenderPipelineState(pOff); e1.setFragmentTexture(tB, index: 0); e1.setFragmentBuffer(slot.ck, offset: 0, index: 0)
         e1.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3); e1.endEncoding()
         // ---- pass 2: place, offset, project and blend every Gaussian
         let d2 = MTLRenderPassDescriptor(); d2.colorAttachments[0].texture = tImg; d2.colorAttachments[0].loadAction = .clear; d2.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0); d2.colorAttachments[0].storeAction = .store
         guard let e2 = cmd.makeRenderCommandEncoder(descriptor: d2) else { throw RenderError.metal("no encoder") }
         e2.setRenderPipelineState(pDraw); e2.setCullMode(.none)
-        e2.setVertexBuffer(orderBuf, offset: 0, index: 0); e2.setVertexBuffer(statBuf, offset: 0, index: 1); e2.setVertexBuffer(triBuf, offset: 0, index: 2); e2.setVertexBuffer(uniBuf, offset: 0, index: 3)
+        e2.setVertexBuffer(order.buf, offset: 0, index: 0); e2.setVertexBuffer(statBuf, offset: 0, index: 1); e2.setVertexBuffer(slot.tri, offset: 0, index: 2); e2.setVertexBuffer(slot.uni, offset: 0, index: 3)
         e2.setVertexTexture(tOff, index: 0)
         e2.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: rig.N); e2.endEncoding()
-        // ---- pass 3: copy to the 8-bit picture
+        // ---- pass 3: copy to the 8-bit picture, the mark on top
         let d3 = MTLRenderPassDescriptor(); d3.colorAttachments[0].texture = tOut; d3.colorAttachments[0].loadAction = .dontCare; d3.colorAttachments[0].storeAction = .store
         guard let e3 = cmd.makeRenderCommandEncoder(descriptor: d3) else { throw RenderError.metal("no encoder") }
         e3.setRenderPipelineState(pCopy); e3.setFragmentTexture(tImg, index: 0)
+        if let w = slot.wm { e3.setFragmentTexture(w, index: 1) }
         e3.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3); e3.endEncoding()
-        // ---- bring the picture back for readRGBA()
-        guard let bl = cmd.makeBlitCommandEncoder() else { throw RenderError.metal("no encoder") }
-        bl.copy(from: tOut, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0), sourceSize: MTLSize(width: size, height: size, depth: 1),
-                to: readBuf, destinationOffset: 0, destinationBytesPerRow: size * 4, destinationBytesPerImage: size * size * 4)
-        bl.endEncoding()
-        cmd.commit(); cmd.waitUntilCompleted()
-        if let e = cmd.error { throw RenderError.metal("frame failed: \(e)") }
-        let t2 = DispatchTime.now().uptimeNanoseconds
-        lastTimings = Timings(cpu: Double(t1 - t0) / 1e6, gpu: Double(t2 - t1) / 1e6)
+    }
+
+    private func presentPipeline(_ format: MTLPixelFormat) -> MTLRenderPipelineState? {
+        if let p = pPresent[format.rawValue] { return p }
+        let d = MTLRenderPipelineDescriptor()
+        d.vertexFunction = library.makeFunction(name: "vs_present"); d.fragmentFunction = library.makeFunction(name: "fs_present"); d.colorAttachments[0].pixelFormat = format
+        guard let p = try? device.makeRenderPipelineState(descriptor: d) else { return nil }
+        pPresent[format.rawValue] = p; return p
     }
 
     /// The last frame as 8-bit RGBA, top row first, `size * size * 4` bytes. Alpha is 255 everywhere, as on the web canvas.
@@ -204,9 +368,10 @@ public final class AvatarRenderer {
     }
 
     /// The last frame as an image. The numbers are written as they are, tagged sRGB: the same bytes a browser canvas holds.
-    public func makeCGImage() -> CGImage? {
-        let data = Data(readRGBA()) as CFData
-        guard let provider = CGDataProvider(data: data), let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+    public func makeCGImage() -> CGImage? { AvatarRenderer.image(Data(readRGBA()), size) }
+
+    static func image(_ rgba: Data, _ size: Int) -> CGImage? {
+        guard let provider = CGDataProvider(data: rgba as CFData), let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
         return CGImage(width: size, height: size, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: size * 4, space: space,
                        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
     }

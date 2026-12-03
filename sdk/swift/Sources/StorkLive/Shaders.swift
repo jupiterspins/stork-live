@@ -110,9 +110,33 @@ fragment float4 fs_splat(SplatOut in [[stage_in]]) {
     return float4(in.vColor.rgb * alpha, alpha);
 }
 
-// FS_COPY without the watermark: put the picture on the 8-bit target
+// FS_COPY for an avatar file that carries no mark: put the picture on the 8-bit target
 fragment float4 fs_copy(FullOut in [[stage_in]], texture2d<float> uImg [[texture(0)]]) {
     float3 c = uImg.read(uint2(in.position.xy), 0).rgb;
     return float4(c, 1.0);
+}
+
+// FS_COPY for a free avatar: the mark is composited here, in the same pass that makes the finished picture.
+// The mark's texture is the size of the picture and holds colours already multiplied by alpha, so GLSL's mix(c, w.rgb, w.a) becomes this.
+fragment float4 fs_copy_mark(FullOut in [[stage_in]], texture2d<float> uImg [[texture(0)]], texture2d<float> uWm [[texture(1)]]) {
+    uint2 xy = uint2(in.position.xy);
+    float3 c = uImg.read(xy, 0).rgb;
+    float4 w = uWm.read(xy, 0);
+    c = c * (1.0 - w.a) + w.rgb;
+    return float4(c, 1.0);
+}
+
+// Putting the finished picture on a view of any size (the browser does this when it scales the canvas element)
+struct PresentOut { float4 position [[position]]; float2 uv; };
+vertex PresentOut vs_present(uint vid [[vertex_id]]) {
+    PresentOut o;
+    float2 p = float2(float((vid << 1) & 2), float(vid & 2));
+    o.position = float4(p * 2.0 - 1.0, 0.0, 1.0);
+    o.uv = float2(p.x, 1.0 - p.y);
+    return o;
+}
+fragment float4 fs_present(PresentOut in [[stage_in]], texture2d<float> uImg [[texture(0)]]) {
+    constexpr sampler smp(filter::linear, address::clamp_to_edge);
+    return float4(uImg.sample(smp, in.uv).rgb, 1.0);
 }
 """

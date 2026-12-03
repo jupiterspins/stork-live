@@ -9,7 +9,7 @@ let package = Package(
         .executable(name: "storklive-render", targets: ["storklive-render"]),
     ],
     targets: [
-        .target(name: "StorkLive", exclude: []),
+        .target(name: "StorkLive", resources: [.copy("Resources/idle.json"), .copy("Resources/idle.bin")]),
         .executableTarget(name: "storklive-render", dependencies: ["StorkLive"]),
         .testTarget(name: "StorkLiveTests", dependencies: ["StorkLive"]),
     ]

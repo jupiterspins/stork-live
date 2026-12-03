@@ -8,6 +8,9 @@
 //   open-mouth  rest with the first mouth control moved to the end of its range that parts the lips
 //   head-turn   rest with the row of idle.head that has the largest rotation
 //   blink-turn  eyes closed, mouth open, another strongly turned head row (covers the eye controls)
+//   mark-*      the resting face at fixed moments of the mark's 26 s round: fading in with the bird large (0.25 s), mid-flight (0.9 s),
+//               taking off (22.7 s), away (24.5 s). The four frames above are at 10 s, the bird at rest on the lockup.
+// "t" is the mark's clock in seconds; it only matters for avatar files that carry the mark (the free library faces).
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
@@ -55,11 +58,16 @@ const turn2 = rows.slice(0, Math.floor(nHead / 4)).sort((a, b) => axisDot(turn, 
 const pose = (i) => Array.from(head.subarray(i * 7, i * 7 + 7))
 
 const bs = (m, e) => [...m, ...e]
+const zero = [0, 0, 0, 0, 0, 0, 0]
 const frames = [
-  { name: 'rest', bs: bs(rest, eyeOpen), pose: [0, 0, 0, 0, 0, 0, 0] },
-  { name: 'open-mouth', bs: bs(mouthOpen, eyeOpen), pose: [0, 0, 0, 0, 0, 0, 0] },
-  { name: 'head-turn', bs: bs(rest, eyeOpen), pose: pose(turn) },
-  { name: 'blink-turn', bs: bs(mouthOpen, eyeClosed), pose: pose(turn2) },
+  { name: 'rest', bs: bs(rest, eyeOpen), pose: zero, t: 10 },
+  { name: 'open-mouth', bs: bs(mouthOpen, eyeOpen), pose: zero, t: 10 },
+  { name: 'head-turn', bs: bs(rest, eyeOpen), pose: pose(turn), t: 10 },
+  { name: 'blink-turn', bs: bs(mouthOpen, eyeClosed), pose: pose(turn2), t: 10 },
+  { name: 'mark-00.25-fade-in', bs: bs(rest, eyeOpen), pose: zero, t: 0.25 },
+  { name: 'mark-00.90-flying-in', bs: bs(rest, eyeOpen), pose: zero, t: 0.9 },
+  { name: 'mark-22.70-taking-off', bs: bs(rest, eyeOpen), pose: zero, t: 22.7 },
+  { name: 'mark-24.50-away', bs: bs(rest, eyeOpen), pose: zero, t: 24.5 },
 ]
 fs.writeFileSync(out, JSON.stringify(frames, null, 1))
 console.log(`wrote ${out}`)

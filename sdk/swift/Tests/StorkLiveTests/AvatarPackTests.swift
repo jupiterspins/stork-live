@@ -1,6 +1,8 @@
 import XCTest
 import Foundation
-@testable import StorkLive
+import Metal
+import CoreGraphics
+@_spi(Testing) @testable import StorkLive
 
 /// These tests read a real avatar file. They look for face `a` in $STORKLIVE_AVATARS, then in a `stork-live-avatars` folder beside this repo
 /// (https://www.npmjs.com/package/stork-live-avatars); without one they are skipped.
@@ -114,5 +116,89 @@ final class AvatarPackTests: XCTestCase {
         XCTAssertEqual(px.count, 512 * 512 * 4)
         var lit = 0; for i in stride(from: 0, to: px.count, by: 4) where Int(px[i]) + Int(px[i + 1]) + Int(px[i + 2]) > 30 { lit += 1 }
         XCTAssertGreaterThan(lit, 512 * 512 / 4, "most of the picture should be covered")
+    }
+
+    func testMarkIsAlwaysDrawnOnAFreeFace() throws {
+        let pack = try AvatarPack(base: try AvatarPackTests.avatarBase("a"))
+        XCTAssertTrue(pack.has("wm_pill_png"), "face a is a free face and carries the mark")
+        let r: AvatarRenderer
+        do { r = try AvatarRenderer(pack: pack) } catch AvatarRenderer.RenderError.noDevice { throw XCTSkip("no Metal device here") }
+        XCTAssertTrue(r.hasMark)
+        let rect = try XCTUnwrap(r.markLinkRect)
+        XCTAssertEqual(rect, CGRect(x: 512 - 180 - 12, y: 512 - 38 - 12, width: 180, height: 38))
+        // the lockup's orange disc is where the file says it is, at any time after the fade-in
+        let zeros = [Float](repeating: 0, count: r.controls), pose = [Float](repeating: 0, count: 7)
+        for t in [1.0, 10.0, 24.5, 26.0 * 40 + 3] {
+            r.markTimeOverride = t
+            try r.frame(bs: zeros, pose: pose)
+            let px = r.readRGBA(), i = ((Int(rect.minY) + 25) * 512 + Int(rect.minX) + 25) * 4      // inside the disc (orange, or the white bird on it)
+            XCTAssertGreaterThan(Int(px[i]), 200, "red at t = \(t)")
+        }
+        // and by the clock, with no time given
+        r.markTimeOverride = nil
+        Thread.sleep(forTimeInterval: 0.6)
+        try r.frame(bs: zeros, pose: pose)
+        let px = r.readRGBA(), i = ((Int(rect.minY) + 25) * 512 + Int(rect.minX) + 25) * 4
+        XCTAssertGreaterThan(Int(px[i]), 200)
+    }
+
+    func testMarkStates() {
+        XCTAssertEqual(Watermark.state(0.5), .fly); XCTAssertEqual(Watermark.state(2.0), .fly); XCTAssertEqual(Watermark.state(2.5), .rest)
+        XCTAssertEqual(Watermark.state(22.5), .fly); XCTAssertEqual(Watermark.state(24), .away); XCTAssertEqual(Watermark.state(26.5), .fly); XCTAssertEqual(Watermark.state(30), .rest)
+    }
+
+    func testIdleDriverFollowsTheWebTick() throws {
+        let pack = try AvatarPack(base: try AvatarPackTests.avatarBase("a")), idle = try IdleDriver.bundledIdle()
+        let rest = try idle.floats("rest"), open = try idle.floats("eye_open"), closed = try idle.floats("eye_closed"), head = try idle.floats("head")
+        var d = try IdleDriver(avatar: pack, idle: idle, mouthControls: 16, random: { 0.5 })      // head starts at floor(0.5 * (2500 - 600)) = 950
+        var f = d.tick(0, mouth: nil)
+        XCTAssertEqual(f.bs.count, 19); XCTAssertEqual(Array(f.bs[0..<16]), rest); XCTAssertEqual(Array(f.bs[16...]), open)
+        XCTAssertEqual(f.pose, Array(head[(951 * 7)..<(952 * 7)]))
+        // the first blink starts at frame 40: closing, closed, opening, nearly open
+        for i in 1..<40 { f = d.tick(i, mouth: nil); XCTAssertEqual(Array(f.bs[16...]), open) }
+        for (n, w) in [0.55, 1, 0.75, 0.25].enumerated() {
+            f = d.tick(40 + n, mouth: nil)
+            for k in 0..<3 { XCTAssertEqual(f.bs[16 + k], Float(Double(open[k]) + w * (Double(closed[k]) - Double(open[k])))) }
+        }
+        f = d.tick(44, mouth: nil); XCTAssertEqual(Array(f.bs[16...]), open)                    // next blink at 44 + 62 + floor(0.5 * 63) = 137
+        for i in 45..<137 { f = d.tick(i, mouth: nil); XCTAssertEqual(Array(f.bs[16...]), open) }
+        f = d.tick(137, mouth: nil); XCTAssertNotEqual(Array(f.bs[16...]), open)
+        // a speech frame pulls the mouth towards it by 0.34 a frame; without one it eases back by 0.2 a frame
+        var m = rest; m[0] = rest[0] - 3
+        f = d.tick(138, mouth: m); XCTAssertEqual(f.bs[0], Float(Double(rest[0]) + 0.34 * (Double(m[0]) - Double(rest[0]))))
+        f = d.tick(139, mouth: nil); XCTAssertEqual(f.bs[0], Float(Double(rest[0]) + (0.34 - 0.2) * (Double(m[0]) - Double(rest[0]))))
+        f = d.tick(140, mouth: nil); XCTAssertEqual(f.bs[0], rest[0])
+        // the head track loops back to row 50
+        var e = try IdleDriver(avatar: pack, idle: idle, mouthControls: 16, random: { 0.99999 })   // starts at 1899
+        var last: [Float] = []
+        for i in 0..<601 { last = e.tick(i, mouth: nil).pose }
+        XCTAssertEqual(last, Array(head[(50 * 7)..<(51 * 7)]))
+    }
+
+    func testLiveDrawingDoesNotWait() throws {
+        let pack = try AvatarPack(base: try AvatarPackTests.avatarBase("a"))
+        let r: AvatarRenderer
+        do { r = try AvatarRenderer(pack: pack) } catch AvatarRenderer.RenderError.noDevice { throw XCTSkip("no Metal device here") }
+        var d = try IdleDriver(avatar: pack, idle: try IdleDriver.bundledIdle(), mouthControls: r.mouthControls)
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 900, height: 600, mipmapped: false)
+        desc.usage = [.renderTarget, .shaderRead]; desc.storageMode = .private
+        let target = try XCTUnwrap(r.device.makeTexture(descriptor: desc))
+        let lock = NSLock(); var done = 0, failed = 0, image: CGImage? = nil
+        var asked = 0, accepted = 0
+        let finished = expectation(description: "all frames drawn")
+        while accepted < 60 && asked < 100_000 {
+            let f = d.tick(asked, mouth: nil); asked += 1
+            let last = accepted == 59
+            let ok = r.drawLive(bs: f.bs, pose: f.pose, target: target, present: nil, snapshot: last ? { im in lock.lock(); image = im; lock.unlock() } : nil) { rep in
+                lock.lock(); done += 1; if rep.failed { failed += 1 }; let all = done == 60; lock.unlock()
+                if all { finished.fulfill() }
+            }
+            if ok { accepted += 1 } else { usleep(500) }                    // three frames in flight: the call returns false at once instead of waiting
+        }
+        XCTAssertEqual(accepted, 60)
+        wait(for: [finished], timeout: 20)
+        lock.lock(); defer { lock.unlock() }
+        XCTAssertEqual(failed, 0)
+        let im = try XCTUnwrap(image); XCTAssertEqual(im.width, 512); XCTAssertEqual(im.height, 512)
     }
 }

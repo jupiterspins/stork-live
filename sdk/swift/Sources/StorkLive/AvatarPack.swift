@@ -2,11 +2,11 @@
 // A line-for-line counterpart of src/pack.js: the arrays that come out are the arrays the web client sees.
 import Foundation
 
-public struct AvatarPack {
+public struct AvatarPack: Sendable {
     /// The newest avatar file format this client reads. Version 1 is frozen.
     public static let formatVersion = 1
 
-    public enum Values {
+    public enum Values: Sendable {
         case float32([Float])
         case int32([Int32])
         case int8([Int8])
@@ -24,13 +24,13 @@ public struct AvatarPack {
         }
     }
 
-    public struct Entry {
+    public struct Entry: Sendable {
         public let values: Values
         /// The shape after unpacking (what pack.js reports in `__shape`).
         public let shape: [Int]
     }
 
-    public struct Format {
+    public struct Format: Sendable {
         public let name: String?
         public let version: Int
         public let aiGenerated: Bool?

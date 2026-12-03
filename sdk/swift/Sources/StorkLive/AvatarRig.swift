@@ -20,7 +20,6 @@ final class AvatarRig {
     private(set) var ck: [Float]                 // 96 x vec4: blend weight x scale, per blend set and attribute slot
     private(set) var R = [Float](repeating: 0, count: 9)   // row-major, as in gpu.js
     private(set) var sc: Double = 1, twx: Double = 0, twy: Double = 0, twz: Double = 0
-    private var frameCount = 0
 
     init(pack A: AvatarPack) throws {
         let meta = try A.floats("meta")
@@ -55,8 +54,12 @@ final class AvatarRig {
         else { throw AvatarPack.LoadError.badManifest("an index points outside its array") }
     }
 
-    /// Everything the processor works out for one frame. `td` receives 8 texels (32 floats) per triangle; `order` receives the draw order when `sort` is true.
-    func update(bs: [Float], pose: [Float], exactZ: Bool, sort: Bool, td: UnsafeMutablePointer<Float>, order: UnsafeMutablePointer<UInt32>) {
+    /// What the sort needs from one frame: a copy, so the order can be worked out on another thread while later frames are prepared
+    /// (the message the web client posts to its worker).
+    struct SortInput { var td: [Float]; var R: [Float]; var sc: Double; var twz: Double; var c2: [Float] }
+
+    /// Everything the processor works out for one frame except the draw order. `td` receives 8 texels (32 floats) per triangle.
+    func update(bs: [Float], pose: [Float], exactZ: Bool, td: UnsafeMutablePointer<Float>) {
         precondition(bs.count >= NB && pose.count >= 7, "a frame needs \(NB) controls and 7 pose numbers")
         // ---- head transform
         let rx = Double(pose[0]) / 5, ry = Double(pose[1]) / 5, rz = Double(pose[2]) / 5, th = hyp(rx, ry, rz)
@@ -125,11 +128,17 @@ final class AvatarRig {
         // ---- one depth per Gaussian (before offsets) for the back-to-front order
         twx = sc * (R0 * C + R1 * C) + tx - C; twy = sc * (R3 * C + R4 * C) + ty - C; twz = sc * (R6 * C + R7 * C) + tz
         for k in 0..<K { c2[k] = exactZ ? Float(Double(ck[k * 16 + 2]) / 127) : 0 }
-        frameCount += 1
-        if sort {
-            depthFace(td); depthFree(); exactDepth()
-            sortBackToFront(order)
-        }
+    }
+
+    func sortInput(td: UnsafePointer<Float>) -> SortInput {
+        SortInput(td: [Float](UnsafeBufferPointer(start: td, count: NT * 32)), R: R, sc: sc, twz: twz, c2: c2)
+    }
+
+    /// The back-to-front draw order for the frame `input` was taken from. Uses its own scratch arrays: one call at a time, on any thread.
+    func sort(_ input: SortInput, into order: UnsafeMutablePointer<UInt32>) {
+        input.td.withUnsafeBufferPointer { depthFace($0.baseAddress!) }
+        depthFree(input.R, input.sc, input.twz); exactDepth(input.c2)
+        sortBackToFront(order)
     }
 
     private static func dense(_ W: [Float], _ b: [Float], _ x: [Float], _ act: Bool) -> [Float] {
@@ -147,7 +156,7 @@ final class AvatarRig {
 
     // ---- src/order.js
 
-    private func depthFace(_ td: UnsafeMutablePointer<Float>) {
+    private func depthFace(_ td: UnsafePointer<Float>) {
         zs.withUnsafeMutableBufferPointer { zs in tid.withUnsafeBufferPointer { tid in bary.withUnsafeBufferPointer { bary in fOff.withUnsafeBufferPointer { foff in
             for i in 0..<NF { let o = Int(tid[i]) * 32, i3 = i * 3
                 // JavaScript adds these six products left to right
@@ -158,15 +167,15 @@ final class AvatarRig {
         } } } }
     }
 
-    private func depthFree() {
-        let r6 = Double(R[6]), r7 = Double(R[7]), r8 = Double(R[8]), sc = self.sc, twz = self.twz, D = self.D, NF = self.NF
+    private func depthFree(_ R: [Float], _ sc: Double, _ twz: Double) {
+        let r6 = Double(R[6]), r7 = Double(R[7]), r8 = Double(R[8]), D = self.D, NF = self.NF
         zs.withUnsafeMutableBufferPointer { zs in rPos.withUnsafeBufferPointer { rp in rW.withUnsafeBufferPointer { rw in
             for j in 0..<NR { let j3 = j * 3, z0 = Double(rp[j3 + 2]), w = Double(rw[j])
                 zs[NF + j] = Float(w * (sc * (r6 * Double(rp[j3]) + r7 * Double(rp[j3 + 1]) + r8 * (z0 - D)) + twz + D) + (1 - w) * z0) }
         } } }
     }
 
-    private func exactDepth() {
+    private func exactDepth(_ c2: [Float]) {
         let K = self.K
         zs.withUnsafeMutableBufferPointer { zs in Bz.withUnsafeBufferPointer { Bz in act.withUnsafeBufferPointer { act in c2.withUnsafeBufferPointer { c2 in
             for n in 0..<NA { var s = 0.0; let b = n * K
