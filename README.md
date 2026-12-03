@@ -125,6 +125,8 @@ The renderer is a web page, so on iOS and Android it runs inside the system web 
 | `src/livekit.js` | `attachToRoom`: draws the face a LiveKit agent names and follows its voice. |
 | `src/pipecat.js` | `attachToPipecat`: draws the face a Pipecat bot names and follows its voice. |
 | `integrations/livekit` | The LiveKit Agents plugin (Python). Not part of the npm package. |
+| `sdk/swift` (and `Package.swift`) | The native iOS and macOS client: Swift + Metal, installable as a Swift package by this repository's URL. |
+| `sdk/android` | The native Android client: Kotlin + OpenGL ES 3. Not yet published to Maven. |
 | `sdk/react-native` | `stork-live-react-native`, the React Native and Expo component. Its own npm package. |
 | `integrations/pipecat` | `pipecat-stork`, the Pipecat processor (Python). Not part of the npm package. |
 | `assets/idle.*` | Head-movement track, resting mouth, eye shapes. |

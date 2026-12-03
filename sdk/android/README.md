@@ -1,0 +1,180 @@
+# StorkLive for Android (OpenGL ES 3)
+
+A native port of the [Stork Live](https://www.stork.ai/live) avatar renderer: the same ~137,600 Gaussians, drawn with OpenGL ES 3.0 instead of WebGL2, in Kotlin. Android 8.0+ (API 26), no third-party dependencies.
+
+**Status: first working version, measured on one phone (Pixel 6 Pro).** She idles and she speaks: give the view speech samples and her lips follow them, with the sound played in step. The picture matches the web renderer's (52 dB PSNR, no pixel off by more than 4 of 255), the lip model's output is identical to the web client's, and the mark of free avatars is drawn. **With the web client's shaders unchanged it does not reach 25 pictures a second on that phone** (18 to 19; the phone was also hot, see the numbers). An optional, two-line change to the vertex shader gives the same pixels at 24 to 25 a second; it is off by default.
+
+**Since these measurements `tightQuads` is on by default** (the same change is now in the web and Swift renderers). The "web shader" columns below are the old default; set `tightQuads = false` to reproduce them.
+
+## Use it
+
+```kotlin
+import ai.stork.live.StorkLiveView
+
+val face = StorkLiveView(context)
+layout.addView(face)                       // any size; the square picture is centred in it
+face.onReady = { /* she is on screen */ }
+face.onError = { e -> Log.e("app", "avatar failed", e) }
+face.load("a")                             // "a" to "h" are free library faces; or "https://…/name", or a file path, without extension
+
+face.speak(pcm, 24000)                     // a whole sentence: mono floats at any sample rate
+```
+
+Live sound from a voice agent, piece by piece as it arrives:
+
+```kotlin
+face.appendAudio(samples, 24000)           // the first piece starts her speaking; each piece is heard 0.215 s after you append it
+face.stop()                                // when the turn is over
+```
+
+Call `face.onResume()` / `face.onPause()` from your activity (it is a `GLSurfaceView`), and `face.destroy()` when done. `face.stats` reports frames drawn and skipped, processor and graphics-chip time per frame (mean and 95th percentile), lip frames drawn and late, and the lip model's cost. `face.tightQuads = true` before `load()` turns on the faster quads described below.
+
+The app needs the `INTERNET` permission to download avatars (the library's manifest asks for it). Avatar files: the free library is the npm package [`stork-live-avatars`](https://www.npmjs.com/package/stork-live-avatars), served by jsDelivr; a downloaded avatar is kept in the app's cache folder.
+
+## What works
+
+- `AvatarPack` reads an avatar file (`.json` + `.bin`) exactly as `src/pack.js` does, with its compact encodings (`q16`, `bary2`, `as: int32`, `attrs`), and refuses a file whose `__format.version` is newer than 1. It has no Android dependency (its own small JSON reader), so it is unit-tested on a desktop JVM.
+- `AvatarRig` + `DrawOrder` are the processor's part of `GpuAvatar.frame` in `src/gpu.js` and of `src/order.js`: the face mesh from the controls, the triangle frames, the small network's 24 blend weights, one depth per Gaussian with the exact-depth step, and the 16-bit counting sort. Sums are kept in doubles and stored as 32-bit floats, as JavaScript does with `Float32Array`, so the numbers handed to the graphics chip are the web client's.
+- `AvatarRenderer` is the OpenGL ES 3.0 part, pass for pass: mix the stored offsets into a 16-bit float texture, place/project/blend every Gaussian into a 16-bit float picture, copy to an 8-bit 512x512 picture. **The GLSL is the web client's, character for character** (`Shaders.kt`); one pass is added that scales the finished picture to the view (a browser does that for a canvas). The draw order is worked out on a background thread and a frame is drawn with the newest order that has arrived (measured: always the one made from the frame before), as the web client does with its worker.
+- **The mark.** An avatar file that carries `wm_pill_png`, `wm_bird_png` and `wm_meta` (every free library face) is always drawn with the "Powered by stork.ai" lockup and the bird's 26-second round, a port of `setWatermark` / `_wmDraw`, drawn with `android.graphics.Canvas`. There is no option to turn it off. A file without those entries shows none. In `StorkLiveView` the lockup is a link, as on the web.
+- `IdleDriver` is the per-frame part of `_tick` in `src/stork-live.js`: the 25-a-second clock, the blink schedule, the head track and resting mouth from the idle assets, the translation table of faces other than the first (`_retarget`).
+- `LipModel` is `src/local-motion.js`: log-mel front end (512-point FFT, 80 bands, 10 ms hop), two convolutions, two GRU layers, the output head and gains, with the same streaming bookkeeping, so it takes pieces of any size. `LocalMotion` adds the silence gate. Plain Kotlin arithmetic, no ML runtime. Nothing leaves the device.
+- **Speaking.** `speak`, `appendAudio` and `stop` follow `speak` in `src/stork-live.js` with `AudioTrack` for Web Audio: the sound is resampled to 16 kHz (`Resampler`, a windowed-sinc filter), goes to the model at once and to the loudspeaker `delay` = 0.215 s later (that much silence is written ahead of the first sample), and video frame f is due when the listener hears stream time (f - 1) / 25. "What the listener hears now" is read from the AudioTrack's own clock (`getTimestamp`), so the phone's output latency is accounted for, and a stream that stalls stalls the lips with it.
+- `StorkLiveView` is a `GLSurfaceView`: it draws only when the 25-a-second clock moves on (a `Choreographer` callback asks for a frame), rebuilds its textures when the graphics context is lost (written, not yet exercised), and keeps statistics.
+- `OffscreenGl` + `AvatarRenderer.readRGBA()` draw pictures with no view (tests, snapshots).
+- The idle assets and the lip model's weights (`assets/idle.*`, `assets/motion.*`, 3.7 MB) are bundled in the library.
+- `demo/` is a small app: face `a` from the CDN, a Speak button, and scripted tests driven from adb.
+
+## What does not work yet
+
+- **Speed with the web shader on a Mali chip.** See the numbers: 18 to 19 pictures a second on a (hot) Pixel 6 Pro; the graphics chip needs about 50 ms per picture. `tightQuads` fixes it on that phone without changing a pixel, but it is a change to the web shader, so it is off until someone decides.
+- **Measured on one phone only**, and that phone reported thermal status "severe" throughout because of another app. No other graphics chip (Adreno, PowerVR, Xclipse, older Mali) has run this code. A chip without a float render target (`EXT_color_buffer_half_float` or `EXT_color_buffer_float`) is refused with an error; there is no fallback.
+- **Lip sync was checked against the audio clock, not by ear or with a microphone.** The test runs had the volume at 0.
+- **No microphone helper and no motion server.** `appendAudio` takes samples; capturing a microphone or a WebRTC track is up to the app. `ServerMotion` of the web client is not ported.
+- A live stream's last frames: the model needs sound that comes after a frame (two frames of look-ahead), so when a stream simply stops, its last few frames are never made and are counted as late until `stop()`. (A file gets trailing silence, as the web client's audio graph provides.)
+- The sound is played at 16 kHz mono, as the web client plays it.
+- No audio focus handling, no reaction to a headset being unplugged.
+- The avatar's whole file (13.7 MB) stays in memory while the view lives, so that the textures can be rebuilt after the graphics context is lost.
+- The mark's bird is drawn by `android.graphics` where the web uses a 2D canvas: same place, size, angle and timing, but its outline is smoothed slightly differently (see the numbers). The bird's drop shadow while flying is built by hand (a blurred copy of its alpha).
+- No Maven artifact; use it as a Gradle module.
+
+## Build
+
+Needs the Android SDK (platform 36) and a JDK that Gradle 9.4 runs on (built here with OpenJDK 21). Android Gradle Plugin 9.2.1, Kotlin 2.3.21.
+
+```sh
+cd sdk/android
+echo "sdk.dir=$HOME/Library/Android/sdk" > local.properties      # or set ANDROID_HOME
+./gradlew test                       # loader encodings, lip model against the JavaScript model, resampler (desktop JVM)
+./gradlew :demo:assembleRelease      # demo/build/outputs/apk/release/demo-release.apk (optimised by R8, signed with the debug key)
+adb install -r demo/build/outputs/apk/release/demo-release.apk
+adb shell am start -n ai.stork.livedemo/.MainActivity
+```
+
+To use the library from another project, include the `storklive` folder as a module (`include(":storklive")`, `project(":storklive").projectDir = file("…/sdk/android/storklive")`) and depend on `project(":storklive")`.
+
+## Checking it against the web renderer
+
+```sh
+tools/parity.sh <adb serial>         # needs Node, Google Chrome and playwright-core (see sdk/swift/Tools/reference.mjs)
+```
+
+This builds and installs the demo, has it draw the test frames **offscreen at 512x512 on the phone** (read back with `glReadPixels`, saved as PNG in the app's external files folder, pulled with `adb pull`), draws the same frames with the web renderer in headless Chrome, and prints PSNR. The frames and the web side are the Swift port's tools, reused unchanged: `sdk/swift/Tools/make-frames.mjs` (resting face, open mouth, the most turned head pose of `assets/idle`, a blink with the head turned another way, and four moments of the mark's round), `reference.mjs` (which uses `src/gpu.js` untouched) and `compare.mjs`.
+
+- **Without the mark:** the comparison uses a copy of the avatar's index with the three mark entries left out, on both sides (the demo makes the copy in memory, the script makes one for Chrome). The library itself has no switch for the mark.
+- **With the mark:** the avatar file as it is; the mark's clock is set to a fixed time on both sides (`AvatarRenderer.frame(bs, pose, markTime)`; `reference.mjs` does the same to `_wmDraw` on its own object).
+
+Measured on 2026-12-02. Phone: Pixel 6 Pro (Tensor, Mali-G78, "OpenGL ES 3.2 v1.r54p3", Android 17). Web: Chrome's WebGL2 on ANGLE/Metal, Apple M5.
+
+| frame, no mark | whole picture | worst 32x32 block | largest difference | pixels off by more than 8 |
+|---|---|---|---|---|
+| rest | 51.82 dB | 42.72 dB | 4 of 255 | 0 |
+| open-mouth | 52.19 dB | 43.04 dB | 4 | 0 |
+| head-turn | 51.99 dB | 43.62 dB | 4 | 0 |
+| blink-turn | 52.24 dB | 43.83 dB | 4 | 0 |
+
+The bar was 35 dB. I looked at the pictures: upright, not mirrored, colours right, no holes.
+
+**Where the remaining difference is.** It is one-sided and grows with brightness: over the whole resting picture the phone is never darker than the web, and in the bright half of the range (skin, collar) it is brighter by 1.1 to 1.2 of 255 on average, against 0.07 in the darkest eighth. That is the signature of rounding in the 16-bit float picture the Gaussians are blended into (a 16-bit float's step is proportional to its value, and dozens of layers are blended per pixel), handled differently by Mali and by Apple's chip. The Swift port, on Apple's chip like the reference, is within 1 of 255. I did not isolate it further (it would take a 32-bit float target on the phone to say which side is nearer the exact sum).
+
+| frame, with the mark | whole picture | worst 32x32 block | largest difference | pixels off by more than 8 |
+|---|---|---|---|---|
+| lockup only, bird away (24.5 s) | 51.83 dB | 42.72 dB | 4 | 0 |
+| fading in, bird not yet visible (0.25 s) | 51.75 dB | 42.72 dB | 9 | 1 |
+| bird at rest on the lockup (10 s; four poses) | 49.35 to 49.59 dB | 32.54 dB | 82 | 111 |
+| flying in (0.9 s) | 49.45 dB | 34.05 dB | 60 | 180 |
+| taking off (22.7 s) | 46.78 dB | 28.12 dB | 109 | 217 |
+
+The lockup matches as well as the avatar does. The low block numbers are the bird's outline: 100 to 200 pixels, all on its edge; position, size and angle agree (looked at enlarged, side by side). The Swift port has the same kind of difference (28 to 34 dB worst block).
+
+**The optional tighter quads** (`tightQuads = true`): the four no-mark frames are **byte-identical** to the phone's own pictures with the web shader (so 51.82 to 52.24 dB against the web too).
+
+## Checking the lip model against the web client
+
+```sh
+./gradlew test                       # on the desktop JVM (LipModelTest)
+tools/lip.sh <adb serial>            # on the phone
+```
+
+Both feed `examples/sample.wav` (9 s) in pieces of 1,024 samples and compare with `src/local-motion.js` run in Node (`sdk/swift/Tools/lip-reference.mjs`; the unit test compares with a track that script wrote, `storklive/src/test/resources/lip-reference-sample-1024.json`).
+
+Measured on 2026-12-02: 221 frames x 16 controls, values up to 2.66. **Largest absolute difference: 0** (the outputs are identical, bit for bit), on the desktop JVM and on the Pixel 6 Pro, for the network alone and with the silence gate. Pieces of 160, 777, 4,096 samples and the whole file at once give the same track as 1,024 (unit test). The target was 1e-3.
+
+## Live on the phone
+
+```sh
+tools/live.py --serial <adb serial> [--idle 10] [--volume 0] [--tight] [--stream]
+node tools/lip-sync-check.mjs parity-out/live/lip-log.json
+```
+
+The demo idles for 10 s, then says `examples/sample.wav` (bundled), and writes `stats.json` and `lip-log.json` to its external files folder; the script pulls them and takes screenshots during the sentence. `lip-log.json` is what was on screen, sampled every 10 ms: the number of the speech frame in the picture and its 16 mouth controls. `lip-sync-check.mjs` compares that with the JavaScript model's track.
+
+Measured on 2026-12-02 on a Pixel 6 Pro (Tensor, Mali-G78, Android 17), release build, 1440x1440-pixel view on the 120 Hz display, volume 0. **The phone reported thermal status "severe" before and after every run** (skin temperature 44 to 45 °C): another app in the foreground between runs (Expo Go with a WebView) had been using 60 to 80 % of a processor for about an hour. These numbers are therefore from a throttled phone; a cool one has not been measured.
+
+| | idle, 10 s | speaking, 9 s sentence | idle, `tightQuads` | speaking, `tightQuads` |
+|---|---|---|---|---|
+| pictures drawn / skipped | 178 / 71 | 187 / 57 | 243 / 7 | 244 / 1 |
+| pictures a second | 17.8 | 19.2 | 24.3 | 25.1 |
+| processor per picture (drawing thread), mean / 95th percentile | 6.9 / 11.5 ms | 5.0 / 8.4 ms | 8.4 / 14.8 ms | 7.1 / 11.1 ms |
+| graphics chip per picture (timer query), mean / 95th | 52.2 / 57.2 ms | 50.1 / 53.9 ms | 25.3 / 27.6 ms | 24.5 / 27.1 ms |
+| processor + graphics chip, mean / 95th | 59.1 / 65.7 ms | 55.1 / 60.6 ms | 33.8 / 40.7 ms | 31.7 / 37.1 ms |
+| background sort per order; age of the order used | 13.5 ms; 1 frame | 11.7 ms; 1 frame | 14.0 ms; 1 frame | 17.4 ms; 1 frame |
+| lip frames drawn / late | | 181 / 0 | | 237 / 0 |
+| lip model, ms per second of speech | | 41 | | 51 |
+
+- **Lip frames on screen** (`lip-sync-check.mjs`): every picture drawn with a speech frame carried exactly the JavaScript track's controls for that frame (difference 0 over 164 and 217 pictures); frames in order, 40.01 ms apart on average, at most 23 ms (web shader) or 12 ms (`tightQuads`) off an even pace; the first speech frame was on screen 304 to 340 ms after `speak()` (0.215 s of hold-back plus the phone's output latency). At 18 to 19 pictures a second about a quarter of the 236 speech frames are skipped; with `tightQuads` all 236 are shown.
+- **Streamed** (`--stream`: 40 ms pieces in real time through `appendAudio`, then `stop()`; web shader): 167 lip frames drawn, 11 late. The 11 are the stretch after the last piece (see "What does not work yet"); frames 0 to 219 came in order at 40.03 ms a frame. The lip model cost 180 ms per second of speech this way (many small wake-ups on slow cores) against 41 to 63 ms when fed in one go.
+- **Memory:** Java heap 27 to 53 MB in use (limit 256 MB), native heap 26 MB, graphics 255 MB steady over 40 s of idling (window buffers 122 MB, OpenGL 132 MB; `dumpsys meminfo`), total PSS about 315 MB (247 to 347 MB at the moments `stats.json` samples it).
+- **Screenshots** (looked at): mouth closed at rest, open with teeth showing in several of the eight taken during the sentence, the mark in the bottom right corner of every one.
+- **Offscreen, one frame at a time** (draw, then `glFinish`; sort on the same thread): 95 to 98 ms with the web shader, 58 ms with `tightQuads`, 9 to 14 ms with rasterisation switched off (so the time is in filling pixels, not in the vertex stage), 0.1 ms for mesh and blend weights. Setting up the renderer (textures, shaders) takes 0.16 to 0.53 s; the first launch, with the 13.7 MB download, about 8 s.
+- The lip model alone (`tools/lip.sh`): 61 to 63 ms per second of speech on the phone; 14 to 21 ms on an Apple M5 JVM, not warmed up.
+
+## The tighter quads
+
+The web vertex shader draws each Gaussian as a square that reaches 3.33 standard deviations of its longer axis. The fragment shader then throws away every pixel whose alpha is under 1/255. With `tightQuads` the quad is instead the upright box around the pixels that can pass that test, which depends on the Gaussian's own opacity and on its extent along x and y separately:
+
+```glsl
+// web:    float mid = 0.5 * (A + Cc), lam = mid + sqrt(max(0.1, mid * mid - det)), radius = ceil(3.33 * sqrt(lam));  …  px = vCenter + aCorner * radius;
+float k2 = min(3.33 * 3.33, 2.0 * log(255.0 * sig(op)) + 0.02);
+if (k2 <= 0.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+vec2 ext = sqrt(k2 * vec2(A, Cc));  …  px = vCenter + aCorner * ext;
+```
+
+Nothing else changes. On the Pixel 6 Pro the pictures are byte-identical and the graphics chip's time halves (50 to 25 ms). The same two lines would work in `src/gpu.js`.
+
+## How it differs from the web code
+
+- A fourth pass scales the finished 512x512 picture to the view (bilinear), so pass 3 writes to an 8-bit texture instead of the canvas.
+- The first frame is drawn with its own order (sorted on the drawing thread once); the web client's first frame is drawn before any order has arrived.
+- The order buffer is replaced (`glBufferData`) rather than overwritten, so the driver need not wait for a frame in flight.
+- The mark is drawn into a bitmap with `android.graphics.Canvas`, converted to not-premultiplied bytes (what WebGL gets from a 2D canvas) and uploaded; large images are shrunk in two steps (nearest half-size copy that is still large enough, then smoothly), as in the Swift port.
+- Speaking: a sentence given whole is handed to the lip model all at once, not in real time, so its frames are never late; the frame clock is the AudioTrack's playback position rather than a time fixed when the first sound arrives.
+- `tightQuads` (off by default), above.
+
+## Tests
+
+```sh
+./gradlew test
+```
+
+`AvatarPackTest`: each encoding against values worked out by hand from `src/pack.js`'s formulas, refusal of a newer format and of broken files, and a real library face (read from `$STORKLIVE_AVATARS`, or a `stork-live-avatars` folder next to this repository; skipped without it). `LipModelTest`: the JavaScript track, piece-size independence, the delay rule, the resampler.

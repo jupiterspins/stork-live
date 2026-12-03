@@ -62,10 +62,14 @@ void main() {
   float A = dot(j0, t0) + 0.3, B = dot(j0, t1), Cc = dot(j1, t1) + 0.3, det = A * Cc - B * B;
   if (det <= 0.0 || p.z < 10.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
   vConic = vec3(Cc, -B, A) / det;
-  float mid = 0.5 * (A + Cc), lam = mid + sqrt(max(0.1, mid * mid - det)), radius = ceil(3.33 * sqrt(lam));
+  // the quad is the upright box around the part of the splat the fragment shader keeps (alpha >= 1/255), never more than 3.33 sigma:
+  // far fewer pixels are shaded and thrown away than with a square on the longer axis, and the pixels kept are the same
+  float k2 = min(3.33 * 3.33, 2.0 * log(255.0 * sig(op)) + 0.02);
+  if (k2 <= 0.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+  vec2 ext = sqrt(k2 * vec2(A, Cc));
   vCenter = vec2(f * p.x * iz + uC, f * p.y * iz + uC);
   vColor = vec4(vec3(sig(col.x), sig(col.y), sig(col.z)), sig(op));
-  vec2 px = vCenter + aCorner * radius;
+  vec2 px = vCenter + aCorner * ext;
   gl_Position = vec4(px.x / uSize * 2.0 - 1.0, 1.0 - px.y / uSize * 2.0, 0.0, 1.0);
 }`
 const FS = `#version 300 es

@@ -1,0 +1,7 @@
+.gradle/
+build/
+local.properties
+.kotlin/
+parity-out/
+*.iml
+.idea/

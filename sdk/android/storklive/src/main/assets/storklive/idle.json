@@ -1,0 +1,1 @@
+{"head": {"dtype": "float32", "shape": [2500, 7], "offset": 0, "bytes": 70000}, "rest": {"dtype": "float32", "shape": [16], "offset": 70000, "bytes": 64}, "eye_open": {"dtype": "float32", "shape": [3], "offset": 70064, "bytes": 12}, "eye_closed": {"dtype": "float32", "shape": [3], "offset": 70076, "bytes": 12}}

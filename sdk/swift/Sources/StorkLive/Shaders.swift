@@ -92,10 +92,14 @@ vertex SplatOut vs_splat(uint vid [[vertex_id]], uint iid [[instance_id]],
     float A = dot(j0, t0) + 0.3, B = dot(j0, t1), Cc = dot(j1, t1) + 0.3, det = A * Cc - B * B;
     if (det <= 0.0 || p.z < 10.0) { o.position = float4(2.0, 2.0, 2.0, 1.0); return o; }
     o.vConic = float3(Cc, -B, A) / det;
-    float mid = 0.5 * (A + Cc), lam = mid + sqrt(max(0.1, mid * mid - det)), radius = ceil(3.33 * sqrt(lam));
+    // the quad is the upright box around the part of the splat the fragment shader keeps (alpha >= 1/255), never more than 3.33 sigma;
+    // same pixels kept as a square on the longer axis, far fewer shaded and thrown away (the web shader does the same)
+    float k2 = min(3.33 * 3.33, 2.0 * log(255.0 * sig(op)) + 0.02);
+    if (k2 <= 0.0) { o.position = float4(2.0, 2.0, 2.0, 1.0); return o; }
+    float2 ext = sqrt(k2 * float2(A, Cc));
     o.vCenter = float2(f * p.x * iz + u.c, f * p.y * iz + u.c);
     o.vColor = float4(float3(sig(col.x), sig(col.y), sig(col.z)), sig(op));
-    float2 px = o.vCenter + aCorner * radius;
+    float2 px = o.vCenter + aCorner * ext;
     o.position = float4(px.x / u.size * 2.0 - 1.0, 1.0 - px.y / u.size * 2.0, 0.0, 1.0);
     return o;
 }
