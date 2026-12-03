@@ -1,0 +1,16 @@
+// swift-tools-version:5.9
+import PackageDescription
+
+let package = Package(
+    name: "StorkLive",
+    platforms: [.iOS(.v16), .macOS(.v13)],
+    products: [
+        .library(name: "StorkLive", targets: ["StorkLive"]),
+        .executable(name: "storklive-render", targets: ["storklive-render"]),
+    ],
+    targets: [
+        .target(name: "StorkLive", exclude: []),
+        .executableTarget(name: "storklive-render", dependencies: ["StorkLive"]),
+        .testTarget(name: "StorkLiveTests", dependencies: ["StorkLive"]),
+    ]
+)
