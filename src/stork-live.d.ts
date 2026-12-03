@@ -2,7 +2,7 @@
 export type SpeechSource = HTMLMediaElement | MediaStream | MediaStreamTrack | AudioBuffer
 
 export interface MountOptions {
-  /** A library face by name ('a' to 'd'), or the address of your own avatar file without its extension. */
+  /** A library face by name ('a' to 'h'), or the address of your own avatar file without its extension. */
   avatar: string
   /** Default `{ local: true }`: a small model in the page. `{ server: 'wss://…' }` uses a motion server instead. */
   motion?: { local: true | string } | { server: string }

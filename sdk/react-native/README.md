@@ -16,7 +16,7 @@ export default function Screen() {
   return (
     <StorkLiveAvatar
       ref={face}
-      avatar="a"                                  // 'a' to 'd' are free library faces
+      avatar="a"                                  // 'a' to 'h' are free library faces
       style={{ width: 340, height: 340 }}
       onReady={() => face.current.speak({ url: 'https://example.com/reply.mp3' })}
     />

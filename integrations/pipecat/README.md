@@ -25,7 +25,7 @@ pip install pipecat-stork        # or: uv add pipecat-stork
 ```python
 from pipecat_stork import StorkLiveAvatar
 
-avatar = StorkLiveAvatar(avatar="a")   # "a" to "d" are free library faces
+avatar = StorkLiveAvatar(avatar="a")   # "a" to "h" are free library faces
 
 pipeline = Pipeline([transport.input(), stt, llm, tts, avatar, transport.output()])
 ```

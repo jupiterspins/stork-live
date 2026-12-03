@@ -14,7 +14,7 @@ async def entrypoint(ctx: agents.JobContext):
     # the browser draws the avatar and moves its lips from the agent's voice.
     avatar = stork.AvatarSession(
         avatar="b"
-    )  # "a" to "d" are free; or the https address of your own avatar
+    )  # "a" to "h" are free; or the https address of your own avatar
     await avatar.start(session, room=ctx.room)
 
     await session.start(

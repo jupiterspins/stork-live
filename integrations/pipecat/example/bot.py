@@ -30,7 +30,7 @@ async def bot(runner_args: RunnerArguments):
 
     # Tell the page which face to draw. No video is produced and the audio is not touched:
     # the browser draws the avatar and moves its lips from the bot's voice.
-    avatar = StorkLiveAvatar(avatar="b")  # "a" to "d" are free; or the https address of your own avatar
+    avatar = StorkLiveAvatar(avatar="b")  # "a" to "h" are free; or the https address of your own avatar
 
     task = PipelineTask(Pipeline([transport.input(), tts, avatar, transport.output()]))
 

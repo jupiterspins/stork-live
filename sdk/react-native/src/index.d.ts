@@ -12,7 +12,7 @@ export interface StorkLiveAvatarHandle {
 }
 
 export interface StorkLiveAvatarProps {
-  /** A library face ('a' to 'd'), or the https address of your own avatar file without its extension. */
+  /** A library face ('a' to 'h'), or the https address of your own avatar file without its extension. */
   avatar?: string
   style?: StyleProp<ViewStyle>
   /** Colour behind the avatar while it loads. */

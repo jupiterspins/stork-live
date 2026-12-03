@@ -14,7 +14,7 @@ There is no video stream and no rendering server.
 <script type="module">
   import { StorkLive } from 'https://cdn.jsdelivr.net/npm/stork-live@0.1/src/stork-live.js'   // or: npm install stork-live, then import from 'stork-live'
 
-  // 'a', 'b', 'c', 'd' are faces from Stork's free library. No key, no account.
+  // 'a' to 'h' are faces from Stork's free library. No key, no account.
   const live = await StorkLive.mount(document.getElementById('avatar'), { avatar: 'a' })
 
   // lips follow any sound you give it: an <audio> element, a WebRTC track or stream, or an AudioBuffer
