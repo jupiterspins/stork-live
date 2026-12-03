@@ -11,7 +11,8 @@ import { loadPack } from './pack.js'
 import { To16k } from './resample.js'
 import { GpuAvatar } from './gpu.js'
 import { LocalMotion } from './local-motion.js'
-export { LocalMotion }
+import { Session, KEY_LINK, VERSION } from './session.js'
+export { LocalMotion, VERSION }
 
 const FPS = 25, KM = 16
 export const LIBRARY = 'https://cdn.jsdelivr.net/npm/stork-live-avatars@1/'   // Stork's free library: the npm package stork-live-avatars, served by jsDelivr
@@ -36,6 +37,7 @@ export class ServerMotion {
 
 export class StorkLive {
   /** canvas: a <canvas>; opts.avatar: address of the avatar pack without extension; opts.motion: { server } or a motion-source object;
+   *  opts.siteKey: your free site key (https://www.stork.ai/dashboard/live); not needed on your own machine;
    *  opts.assets: where idle.json/idle.bin live (default: next to this file, ../assets/idle) */
   static async mount(canvas, opts = {}) {
     const live = new StorkLive(); await live._init(canvas, opts); return live
@@ -66,6 +68,29 @@ export class StorkLive {
     this.frames = new Map(); this.speaking = null; this.blend = 0; this.lastMouth = this.rest.slice()
     this.t0 = performance.now(); this.shown = -1; this.nextBlink = 40; this.headI = Math.floor(Math.random() * (this.nHead - 600)); this.stats = { drawn: 0, late: 0 }
     this._tick = this._tick.bind(this); this.alive = true; requestAnimationFrame(this._tick)
+    this._count(canvas, opts)
+  }
+
+  // Counted sessions (session.js): tell Stork this avatar was mounted, then how long it speaks. Never awaited; a failure changes nothing here.
+  _count(canvas, opts) {
+    try {
+      this.spoken = 0   // video frames during which this avatar was speaking, over its whole life
+      const face = /[/:]/.test(opts.avatar) ? 'own' : String(opts.avatar)
+      this.session = new Session({ siteKey: opts.siteKey, face, client: opts.client, platform: opts.platform, app: opts.app, debug: opts.debug, api: opts.api }, (why) => {
+        // the band across the top: "free key" on a site without one, or a key that belongs to another site; a click leads to the key
+        this.g.setNotice(why === 'site' ? 'This Stork Live key belongs to another site' : 'Stork Live: add your free site key', 'stork.ai/live')
+        if (!this._noticeClick) {
+          const hit = (e) => { const r = canvas.getBoundingClientRect(); return (e.clientY - r.top) * 512 / r.height <= this.g.noticeH }
+          this._noticeClick = (e) => { if (hit(e)) window.open(KEY_LINK, '_blank', 'noopener') }
+          canvas.addEventListener('click', this._noticeClick)
+        }
+      })
+      this.session.start()
+      const say = (last) => this.session.report(this.spoken / FPS * 1000, last)
+      this._countTimer = setInterval(() => say(false), 60000)
+      this._countBye = () => say(true)
+      if (typeof addEventListener !== 'undefined') addEventListener('pagehide', this._countBye)
+    } catch (e) {}
   }
 
   _retarget(m) {   // first presenter's 16 mouth controls -> this avatar's
@@ -82,7 +107,7 @@ export class StorkLive {
       this.shown = i
       // mouth: the speech frame due now if it has arrived, else ease back to rest
       let m = null; const sp = this.speaking
-      if (sp) { const f = Math.floor((sp.ctx.currentTime - sp.tPlay) * FPS) + 1; if (f >= 0) { m = this.frames.get(f) || null; if (m) this.stats.drawn++; else if (sp.sent) this.stats.late++; for (const k of this.frames.keys()) { if (k < f - 2) this.frames.delete(k); else break } } }
+      if (sp) { const f = Math.floor((sp.ctx.currentTime - sp.tPlay) * FPS) + 1; if (f >= 0) { m = this.frames.get(f) || null; this.spoken++; if (m) this.stats.drawn++; else if (sp.sent) this.stats.late++; for (const k of this.frames.keys()) { if (k < f - 2) this.frames.delete(k); else break } } }
       if (m) { this.lastMouth = this._retarget(m).slice(); this.blend = Math.min(1, this.blend + 0.34) } else this.blend = Math.max(0, this.blend - 0.2)
       for (let j = 0; j < KM; j++) this.bs[j] = this.rest[j] + this.blend * (this.lastMouth[j] - this.rest[j])
       // eyes: a blink is four frames (closing, closed, opening, nearly open), every 2.5 to 5 seconds
@@ -146,5 +171,8 @@ export class StorkLive {
     if (!this.motionSrc) sp.motion.close()
   }
 
-  destroy() { this.stop(); this.alive = false; if (this.g.worker) this.g.worker.terminate() }
+  destroy() {
+    this.stop(); this.alive = false; if (this.g.worker) this.g.worker.terminate()
+    try { clearInterval(this._countTimer); if (this._countBye) { this._countBye(); removeEventListener('pagehide', this._countBye) } } catch (e) {}
+  }
 }

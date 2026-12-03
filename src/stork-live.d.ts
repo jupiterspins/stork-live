@@ -4,6 +4,8 @@ export type SpeechSource = HTMLMediaElement | MediaStream | MediaStreamTrack | A
 export interface MountOptions {
   /** A library face by name ('a' to 'h'), or the address of your own avatar file without its extension. */
   avatar: string
+  /** Your free site key from https://www.stork.ai/dashboard/live. Not needed on your own machine; on a real site without one the avatar shows a small band. */
+  siteKey?: string
   /** Default `{ local: true }`: a small model in the page. `{ server: 'wss://…' }` uses a motion server instead. */
   motion?: { local: true | string } | { server: string }
   /** Seconds the sound is held back so lips and voice line up. Default about 0.3 for the in-page model. */

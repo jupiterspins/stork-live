@@ -303,6 +303,28 @@ export class GpuAvatar {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
     this.wmRect = new Float32Array([0, 0, S, S]); this.wmOn = true; this.wmLink = [px, py, pw, ph]; this._wmDraw(0)
   }
+  // A band across the top of the picture with a line of text (session.js: a site without a key). Drawn on the same layer as the mark;
+  // an avatar file without a mark gets that layer just for this.
+  setNotice(text, link) {
+    this.notice = { text, link }; this.noticeH = 40
+    const S = this.SIZE, gl = this.gl
+    if (!this.wm && !this.ov) {
+      const c = document.createElement('canvas'); c.width = c.height = S; this.ov = { c, x: c.getContext('2d') }
+      this.tWm = gl.createTexture(); gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, this.tWm)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+      this.wmRect = new Float32Array([0, 0, S, S]); this.wmOn = true
+    }
+    if (this.wm) { this.wm.state = ''; this._wmDraw((performance.now() - this.wm.t0) / 1000) }   // redraw the layer with the band on it
+    else { this.ov.x.clearRect(0, 0, S, S); this._noticeDraw(this.ov.x); gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, this.tWm); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, this.ov.c) }
+  }
+  _noticeDraw(x) {
+    const S = this.SIZE, H = this.noticeH, n = this.notice
+    x.save(); x.globalAlpha = 1; x.fillStyle = 'rgba(12,12,20,0.88)'; x.fillRect(0, 0, S, H)
+    x.textBaseline = 'middle'; x.font = '600 17px system-ui, -apple-system, "Segoe UI", sans-serif'
+    x.fillStyle = '#FAF8F4'; x.textAlign = 'left'; x.fillText(n.text, 14, H / 2 + 1, S - 150)
+    x.fillStyle = '#F15A29'; x.textAlign = 'right'; x.fillText(n.link + ' \u2192', S - 14, H / 2 + 1)
+    x.restore()
+  }
   // t: seconds since the mark appeared. One round is 26 s: fly in and land (1.7 s), rest, take off at 22 s, away until the next round.
   _wmDraw(t) {
     const w = this.wm, S = this.SIZE, p = t % 26, x = w.x
@@ -312,6 +334,7 @@ export class GpuAvatar {
     const io = (e) => e < 0.5 ? 2 * e * e : 1 - 2 * (1 - e) * (1 - e), cl = (v) => Math.max(0, Math.min(1, v))
     const bez = (a, b, c, d, e) => { const m = 1 - e; return [m * m * m * a[0] + 3 * m * m * e * b[0] + 3 * m * e * e * c[0] + e * e * e * d[0], m * m * m * a[1] + 3 * m * m * e * b[1] + 3 * m * e * e * c[1] + e * e * e * d[1]] }
     x.clearRect(0, 0, S, S); x.globalAlpha = cl(t / 0.5); x.drawImage(w.pill, w.px, w.py, w.pw, w.ph); x.globalAlpha = 1
+    if (this.notice) this._noticeDraw(x)
     let pos = null, sc = 1, rot = 0, flap = 1, al = 1
     const L = [w.LX, w.LY]
     if (p < 1.7) {            // in from the upper left, across the picture, down onto the disc

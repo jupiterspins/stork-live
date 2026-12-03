@@ -1,6 +1,6 @@
 # Stork Live
 
-A talking avatar SDK for voice agents, with no API key and no per-minute charge. The code is open source and the browser draws the face itself.
+A talking avatar SDK for voice agents, free for unlimited sessions, with no per-minute charge. The code is open source and the browser draws the face itself.
 
 The avatar is a file of about 8 MB. Once it has loaded, the page needs 16 numbers per video frame to make it speak.
 There is no video stream and no rendering server.
@@ -14,8 +14,8 @@ There is no video stream and no rendering server.
 <script type="module">
   import { StorkLive } from 'https://cdn.jsdelivr.net/npm/stork-live@0.1/src/stork-live.js'   // or: npm install stork-live, then import from 'stork-live'
 
-  // 'a' to 'h' are faces from Stork's free library. No key, no account.
-  const live = await StorkLive.mount(document.getElementById('avatar'), { avatar: 'a' })
+  // 'a' to 'h' are faces from Stork's free library. The site key is free: https://www.stork.ai/dashboard/live
+  const live = await StorkLive.mount(document.getElementById('avatar'), { avatar: 'a', siteKey: 'pk_stork_…' })
 
   // lips follow any sound you give it: an <audio> element, a WebRTC track or stream, or an AudioBuffer
   await live.speak(document.querySelector('audio'))
@@ -36,6 +36,16 @@ Short guides for every SDK and voice agent are at [stork.ai/live/docs](https://w
 TypeScript types are included. Helpers that follow an agent for you: `attachToRoom` from `stork-live/livekit` and `attachToPipecat` from `stork-live/pipecat`.
 
 For LiveKit Agents there is also a plugin, [integrations/livekit](integrations/livekit): `stork.AvatarSession(avatar="a")` in the agent, `attachToRoom(room, canvas)` from `stork-live/livekit` in the page.
+
+
+## The site key, and what is counted
+
+Stork Live is free for any number of sessions, and each session is counted. A site key is free: sign in at [stork.ai/dashboard/live](https://www.stork.ai/dashboard/live), add your site's address (or your app's identifier), and pass the key as `siteKey`. The dashboard then shows your sessions and spoken minutes.
+
+- **On your own machine** (localhost, a LAN address, a file) no key is needed.
+- **On a real site without a key** the avatar still works and shows a small band asking for one.
+- **What is sent:** when an avatar is mounted, the key, which face, and this client's name and version; while it speaks, for how long. The browser adds your site's address. Nothing about the visitor is sent: no identifier, no cookie, no audio.
+- **The avatar never waits for these calls** and works the same if they fail. The code is in [`src/session.js`](src/session.js).
 
 ## Examples
 
@@ -144,7 +154,7 @@ The renderer is a web page, so on iOS and Android it runs inside the system web 
 
 | | Price | What it is |
 |---|---|---|
-| Free | $0 | Stork's presenter library. Unlimited minutes and viewers, no account, no key. The picture carries "Powered by stork.ai", with Stork's bird landing on it |
+| Free | $0 | Stork's presenter library. Unlimited sessions, minutes and viewers, with a free site key. The picture carries "Powered by stork.ai", with Stork's bird landing on it |
 | Your own avatar | $29 a month, flat | A face of your own, from a photo or made for you, without the Stork name. Any traffic |
 
 The mark is part of the free avatar file, and free avatars may only be shown with it. Avatar files say they are AI-generated (`__format.ai_generated`); in the EU, people must also be told when they are talking to an AI, which is the page owner's job once the Stork mark is gone.

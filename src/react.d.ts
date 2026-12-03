@@ -1,7 +1,7 @@
 import type { CSSProperties, ReactElement } from 'react'
 import type { MountOptions, SpeechSource, StorkLive } from './stork-live.js'
 
-export interface StorkLiveAvatarProps extends Pick<MountOptions, 'motion' | 'delay'> {
+export interface StorkLiveAvatarProps extends Pick<MountOptions, 'motion' | 'delay' | 'siteKey'> {
   avatar?: string
   /** What the avatar should speak; change it to speak something else, pass null to stop. */
   audio?: SpeechSource | null

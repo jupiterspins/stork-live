@@ -31,12 +31,12 @@ export function attachToPipecat(client, canvas, options = {}) {
         live.destroy(); live = null; spoken = null
         const fresh = canvas.cloneNode(false); canvas.replaceWith(fresh); canvas = fresh
       }
-      try { live = await StorkLive.mount(canvas, { ...mountOptions, avatar: want }) } catch (e) {
+      try { live = await StorkLive.mount(canvas, { client: 'pipecat', ...mountOptions, avatar: want }) } catch (e) {
         // a face that cannot be loaded (a misspelt name, a file that is gone): say so and draw the default face instead of nothing
         if (want === fallback) throw e
         failed = want; report(new Error(`Stork Live could not load the avatar "${want}": ${e.message || e}`))
         const fresh = canvas.cloneNode(false); canvas.replaceWith(fresh); canvas = fresh
-        live = await StorkLive.mount(canvas, { ...mountOptions, avatar: fallback })
+        live = await StorkLive.mount(canvas, { client: 'pipecat', ...mountOptions, avatar: fallback })
       }
       shown = want === failed ? fallback : want
       if (audioContext) live.ctx = audioContext   // one you opened in a click handler, so sound is allowed to start
