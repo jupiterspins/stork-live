@@ -3,6 +3,8 @@
 //
 //   let view = StorkLiveView(avatar: "a")                          // a free library face, or an address without extension, or a file path
 //   StorkLiveAvatarView(avatar: "a")                               // the same in SwiftUI
+//   try await view.speak(url: fileURL)                             // her lips follow the sound; the sound is played in step with them
+//   try view.appendAudio(samples, sampleRate: 24000)               // or live sound, piece by piece (a voice agent's stream); view.stop() ends it
 //
 // Nothing here waits on the main thread: the avatar is fetched and unpacked in the background, each frame's data goes into a ring of buffers,
 // the back-to-front sort runs on its own queue (a frame is drawn with the newest order that has arrived), and the frame is handed to the display
@@ -21,7 +23,8 @@ import AppKit
 
 /// What the view has measured since it started drawing (the newest 2,000 frames for the spreads).
 public struct StorkLiveStats: Codable {
-    public struct Spread: Codable { public var mean = 0.0, p95 = 0.0 }
+    public struct Spread: Codable { public var mean = 0.0, p95 = 0.0; public init() {}; init(mean: Double, p95: Double) { self.mean = mean; self.p95 = p95 } }
+    public init() {}
     /// Frames handed to the display, and frames skipped because three were already waiting for the graphics chip.
     public var framesDrawn = 0, framesSkipped = 0
     /// Seconds between the first and the newest frame, and frames per second over that time (the avatar's clock runs at 25).
@@ -38,6 +41,12 @@ public struct StorkLiveStats: Codable {
     public var sortMs = Spread()
     public var orderLagFrames = 0.0
     public var drawableWidth = 0, drawableHeight = 0
+    /// Speech (the newest `speak` or audio stream), counted as the web client counts `stats.drawn` and `stats.late`:
+    /// frames drawn with the lip model's mouth, and frames that were due before the model had produced them.
+    public var lipFramesDrawn = 0, lipFramesLate = 0
+    /// Lip-model work per second of speech, and the head start it is given (how long the sound is held back).
+    public var modelMsPerSecondOfSpeech = 0.0, speechDelaySeconds = 0.0
+    public var speaking = false
 }
 
 final class StatsCollector {
@@ -112,6 +121,16 @@ public final class StorkLiveView: MTKView {
     private var pendingMouth: [Float]?
     private var collector = StatsCollector()
     private var snapshots: [(CGImage?) -> Void] = []
+    private var speech: SpeechSession?
+    private var motion: LocalMotion?
+    /// Loudness of the avatar's voice, 0 to 1.
+    public var volume: Float = 1
+    /// Seconds the sound is held back so the lips can keep up; nil uses what the lip model asks for (0.215 s).
+    public var speechDelay: Double? = nil
+    /// Called (off the main thread) with every finished picture and the moment of its video frame on the clock of CACurrentMediaTime(). For recording.
+    public var onFrame: ((CGImage, Double) -> Void)?
+    /// When the first sample of the current speech is (or was) heard, on the same clock; nil before any sound has arrived.
+    public var speechStartTime: Double? { speech.flatMap { $0.tPlay == .infinity ? nil : $0.tPlay } }
     private var loading: Task<Void, Never>?
 
     /// `avatar`: a library name ("a"), an address without extension ("https://…/a"), or a file path without extension. nil: call `load` later.
@@ -180,7 +199,52 @@ public final class StorkLiveView: MTKView {
     /// Call it once per frame, 25 times a second, while there is speech. When no call arrives for a frame, the mouth eases back to rest.
     public func setMouth(_ controls: [Float]) { pendingMouth = controls }
 
-    public var stats: StorkLiveStats { collector.stats }
+    public var stats: StorkLiveStats {
+        var s = collector.stats
+        if let sp = speech { s.lipFramesDrawn = sp.drawn; s.lipFramesLate = sp.late; s.modelMsPerSecondOfSpeech = sp.modelMsPerSecond; s.speechDelaySeconds = sp.delay; s.speaking = sp.isActive }
+        return s
+    }
+    /// Start measuring afresh (frame counts and times; the speech counters restart with each speech).
+    public func resetStats() { collector = StatsCollector() }
+
+    // MARK: speaking
+
+    /// Speaks an audio file (anything AVFoundation reads). Returns when she has finished, or at once after `stop()`.
+    public func speak(url: URL) async throws {
+        let audio = try readAudioFile(url)
+        try await speak(pcm: audio.pcm, sampleRate: audio.sampleRate)
+    }
+
+    /// Speaks mono samples (-1 to 1) at any sample rate. Returns when she has finished.
+    public func speak(pcm: [Float], sampleRate: Double) async throws {
+        let sp = try beginSpeech()
+        try sp.append(pcm, sampleRate: sampleRate)
+        // the web client's audio graph keeps running for `delay + 0.4` s after the source ends; that silence lets the model finish the last frames
+        sp.feed([Float](repeating: 0, count: Int((sp.delay + 0.4) * LipModel.sampleRate)))
+        let end = sp.tPlay + sp.secondsHeard + 0.4
+        while speech === sp, sp.isActive, CACurrentMediaTime() < end { try? await Task.sleep(nanoseconds: 20_000_000) }
+        if speech === sp { stop() }
+    }
+
+    /// Live sound, piece by piece (a microphone, a voice agent's stream): mono samples at any sample rate, as they arrive.
+    /// The first piece starts a speech; `stop()` ends it. Each piece is heard `speechDelay` after it was appended.
+    public func appendAudio(_ pcm: [Float], sampleRate: Double) throws {
+        let sp: SpeechSession
+        if let s = speech, s.isActive { sp = s } else { sp = try beginSpeech() }
+        try sp.append(pcm, sampleRate: sampleRate)
+    }
+
+    /// Ends the speech; the mouth eases back to rest.
+    public func stop() { speech?.stop() }
+
+    private func beginSpeech() throws -> SpeechSession {
+        guard isReady else { throw SpeechError.notReady }
+        stop()
+        if motion == nil { motion = try LocalMotion.bundled() }
+        let sp = try SpeechSession(motion: motion!, delay: speechDelay, volume: volume)
+        speech = sp
+        return sp
+    }
 
     /// The next finished picture (512 x 512, with the mark if the avatar carries one), delivered on the main thread.
     public func snapshot(_ done: @escaping (CGImage?) -> Void) { snapshots.append(done) }
@@ -190,10 +254,15 @@ public final class StorkLiveView: MTKView {
         let now = CACurrentMediaTime(), i = Int(((now - t0) * IdleDriver.fps).rounded(.down))
         guard i != shown, let drawable = currentDrawable else { return }
         shown = i
-        let f = driver!.tick(i, mouth: pendingMouth); pendingMouth = nil
+        // mouth: the speech frame due now if it has arrived (else whatever setMouth gave), else ease back to rest
+        let f = driver!.tick(i, mouth: speech?.mouth(at: now) ?? pendingMouth); pendingMouth = nil
         let takers = snapshots; snapshots = []
         let c = collector, w = drawable.texture.width, h = drawable.texture.height
-        let shot: ((CGImage?) -> Void)? = takers.isEmpty ? nil : { im in DispatchQueue.main.async { takers.forEach { $0(im) } } }
+        let tap = onFrame, frameTime = t0 + Double(i) / IdleDriver.fps
+        let shot: ((CGImage?) -> Void)? = takers.isEmpty && tap == nil ? nil : { im in
+            if let tap = tap, let im = im { tap(im, frameTime) }
+            if !takers.isEmpty { DispatchQueue.main.async { takers.forEach { $0(im) } } }
+        }
         let ok = r.drawLive(bs: f.bs, pose: f.pose, target: drawable.texture, present: drawable, snapshot: shot) { report in
             if !report.failed { c.add(report, started: now, width: w, height: h) }
         }

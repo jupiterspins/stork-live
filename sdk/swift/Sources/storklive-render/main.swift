@@ -3,6 +3,9 @@
 //   storklive-render --avatar ~/repos/stork-live-avatars/a --frames frames.json --out outdir [--bench 200] [--no-exactz]
 //   storklive-render --avatar a --live 10 [--out outdir]      a window with the live view (StorkLiveView) for 10 seconds, then its statistics
 //                                                             and, with --out, one finished picture (live.png). --avatar takes a library name here too.
+//                                                             With --speak file.wav she says it once she is on screen (--volume 0 keeps the Mac quiet).
+//   storklive-render --lip speech.wav --out track.json [--chunk 1024]
+//                                                             the lip model's mouth controls for a 16 kHz WAV file, fed in pieces of --chunk samples
 //
 // frames.json is a list of { "bs": [...], "pose": [...] } (an optional "name" becomes the file name; otherwise frame-000.png, ...).
 // A free avatar's mark is always drawn. A frame's optional "t" (seconds since the mark appeared) fixes its animation, so pictures can be
@@ -20,7 +23,7 @@ func fail(_ message: String) -> Never {
     exit(1)
 }
 
-var avatar: String? = nil, framesPath: String? = nil, outDir: String? = nil, bench = 0, exactZ = true, live = 0.0
+var avatar: String? = nil, framesPath: String? = nil, outDir: String? = nil, bench = 0, exactZ = true, live = 0.0, lipWav: String? = nil, chunk = 1024, speakFile: String? = nil, volume: Float = 1
 var args = Array(CommandLine.arguments.dropFirst())
 while !args.isEmpty {
     let a = args.removeFirst()
@@ -31,6 +34,10 @@ while !args.isEmpty {
     case "--out": outDir = value()
     case "--bench": bench = Int(value()) ?? 0
     case "--live": live = Double(value()) ?? 0
+    case "--lip": lipWav = value()
+    case "--speak": speakFile = value()
+    case "--volume": volume = Float(value()) ?? 1
+    case "--chunk": chunk = max(1, Int(value()) ?? 1024)
     case "--no-exactz": exactZ = false
     case "-h", "--help":
         print("usage: storklive-render --avatar <pack without extension> --frames <frames.json> --out <dir> [--bench <n>] [--no-exactz]")
@@ -44,6 +51,60 @@ func writePNG(_ image: CGImage, _ path: String) -> Bool {
     return CGImageDestinationFinalize(dest)
 }
 
+/// 16-bit PCM from a WAV file as floats (as Web Audio hands them over: value / 32768), channels averaged. The `data` chunk is looked for; it is not always at byte 44.
+func readWav(_ path: String) throws -> (pcm: [Float], sampleRate: Int) {
+    let d = try Data(contentsOf: URL(fileURLWithPath: (path as NSString).expandingTildeInPath))
+    func u32(_ o: Int) -> Int { Int(d[o]) | Int(d[o + 1]) << 8 | Int(d[o + 2]) << 16 | Int(d[o + 3]) << 24 }
+    func u16(_ o: Int) -> Int { Int(d[o]) | Int(d[o + 1]) << 8 }
+    guard d.count >= 12, String(decoding: d[0..<4], as: UTF8.self) == "RIFF", String(decoding: d[8..<12], as: UTF8.self) == "WAVE" else { fail("not a WAV file: \(path)") }
+    var p = 12, channels = 0, rate = 0, bits = 0, format = 0
+    while p + 8 <= d.count {
+        let id = String(decoding: d[p..<(p + 4)], as: UTF8.self), n = u32(p + 4), body = p + 8
+        if id == "fmt " { format = u16(body); channels = u16(body + 2); rate = u32(body + 4); bits = u16(body + 14) }
+        else if id == "data" {
+            guard format == 1, bits == 16, channels >= 1 else { fail("WAV must be 16-bit PCM (format \(format), \(bits) bits)") }
+            let frames = min(n, d.count - body) / (2 * channels)
+            var out = [Float](repeating: 0, count: frames)
+            for i in 0..<frames { var s = 0.0; for c in 0..<channels { let o = body + (i * channels + c) * 2; s += Double(Int16(bitPattern: UInt16(u16(o)))) / 32768 }; out[i] = Float(s / Double(channels)) }
+            return (out, rate)
+        }
+        p = body + n + (n & 1)
+    }
+    fail("no data chunk in \(path)")
+}
+
+if let lipWav = lipWav {
+    do {
+        let wav = try readWav(lipWav)
+        guard wav.sampleRate == 16000 else { fail("the lip model takes 16 kHz sound; \(lipWav) is \(wav.sampleRate) Hz") }
+        func row(_ f: Int, _ y: ArraySlice<Float>) -> [String: Any] { ["f": f, "y": y.map { Double($0) }] }
+        // the network alone
+        let model = try LipModel.bundled()
+        var raw: [[String: Any]] = [], ms = 0.0
+        var o = 0
+        while o < wav.pcm.count {
+            let piece = Array(wav.pcm[o..<min(o + chunk, wav.pcm.count)]); o += chunk
+            let t = DispatchTime.now().uptimeNanoseconds
+            let out = model.push(piece)
+            ms += Double(DispatchTime.now().uptimeNanoseconds - t) / 1e6
+            for e in out { raw.append(row(e.frame, e.controls[...])) }
+        }
+        // with the silence gate, as the client uses it
+        let motion = try LocalMotion.bundled(); motion.open()
+        var gated: [[String: Any]] = []; o = 0
+        while o < wav.pcm.count {
+            let piece = Array(wav.pcm[o..<min(o + chunk, wav.pcm.count)]); o += chunk
+            if let r = motion.push(piece) { for i in 0..<(r.controls.count / 16) { gated.append(row(r.firstFrame + i, r.controls[(i * 16)..<(i * 16 + 16)])) } }
+        }
+        let seconds = Double(wav.pcm.count) / 16000
+        let result: [String: Any] = ["samples": wav.pcm.count, "chunk": chunk, "lookAhead": model.lookAhead, "delay": motion.delay, "raw": raw, "gated": gated, "model_ms_per_second_of_speech": ms / seconds]
+        let json = try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
+        if let out = outDir { try json.write(to: URL(fileURLWithPath: (out as NSString).expandingTildeInPath)) }
+        print("lip model: \(raw.count) frames from \(String(format: "%.2f", seconds)) s of speech in pieces of \(chunk); look-ahead \(model.lookAhead) frames, delay \(motion.delay) s; \(String(format: "%.2f", ms / seconds)) ms per second of speech")
+        exit(0)
+    } catch { fail("storklive-render: \(error)") }
+}
+
 #if canImport(AppKit)
 if live > 0, let avatar = avatar {
     let app = NSApplication.shared
@@ -53,7 +114,13 @@ if live > 0, let avatar = avatar {
     let view = StorkLiveView(avatar: avatar)
     window.contentView = view
     view.onError = { fail("storklive-render: \($0)") }
+    view.volume = volume
     view.onReady = {
+        if let f = speakFile {
+            Task { @MainActor in
+                do { try await view.speak(url: URL(fileURLWithPath: (f as NSString).expandingTildeInPath)) } catch { fail("storklive-render: \(error)") }
+            }
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + live) {
             view.snapshot { image in
                 if let dir = outDir.map({ ($0 as NSString).expandingTildeInPath }), let image = image {

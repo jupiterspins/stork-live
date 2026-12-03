@@ -201,4 +201,31 @@ final class AvatarPackTests: XCTestCase {
         XCTAssertEqual(failed, 0)
         let im = try XCTUnwrap(image); XCTAssertEqual(im.width, 512); XCTAssertEqual(im.height, 512)
     }
+
+    func testLipModelStreamsTheSameInAnyPieces() throws {
+        // two seconds of made-up sound: a swept tone with a little noise, then silence
+        var x: UInt32 = 12345; var pcm = [Float](repeating: 0, count: 48000)
+        for i in 0..<32000 { x = x &* 1664525 &+ 1013904223; let t = Double(i) / 16000
+            pcm[i] = Float(0.3 * sin(2 * Double.pi * (150 + 300 * t) * t) * (0.5 + 0.5 * sin(2 * Double.pi * 3 * t)) + 0.02 * (Double(x >> 8) / 8388608 - 1)) }
+        func run(_ piece: Int) throws -> [(frame: Int, controls: [Float])] {
+            let m = try LipModel.bundled(); var out: [(frame: Int, controls: [Float])] = [], o = 0
+            while o < pcm.count { out += m.push(Array(pcm[o..<min(o + piece, pcm.count)])); o += piece }
+            return out
+        }
+        let a = try run(1024), b = try run(333), c = try run(48000)
+        XCTAssertEqual(try LipModel.bundled().lookAhead, 2)
+        XCTAssertGreaterThan(a.count, 60); XCTAssertEqual(a.count, b.count); XCTAssertEqual(a.count, c.count)
+        XCTAssertEqual(a.first?.frame, 0)
+        for i in 0..<a.count { XCTAssertEqual(a[i].frame, i); XCTAssertEqual(a[i].controls, b[i].controls); XCTAssertEqual(a[i].controls, c[i].controls); XCTAssertEqual(a[i].controls.count, 16) }
+        // the mouth moves while there is sound
+        var spread: Float = 0; for i in 1..<50 { spread = max(spread, abs(a[i].controls[0] - a[i - 1].controls[0])) }
+        XCTAssertGreaterThan(spread, 0.05)
+        // with the silence gate, the mouth is back at rest once the sound has stopped
+        let motion = try LocalMotion.bundled(); motion.open()
+        XCTAssertEqual(motion.delay, 0.215, accuracy: 1e-9)
+        let rest = try IdleDriver.bundledIdle().floats("rest")
+        var last: [Float] = [], o = 0
+        while o < pcm.count { if let r = motion.push(Array(pcm[o..<min(o + 1024, pcm.count)])) { last = Array(r.controls.suffix(16)) }; o += 1024 }
+        XCTAssertEqual(last, rest)
+    }
 }

@@ -12,7 +12,10 @@ targets:
   StorkLiveDemo:
     type: application
     platform: iOS
-    sources: [StorkLiveDemo]
+    sources:
+      - StorkLiveDemo
+      - path: ../../../examples/sample.wav      # the sentence she speaks (the web example's sample)
+        buildPhase: resources
     dependencies:
       - package: StorkLive
         product: StorkLive
