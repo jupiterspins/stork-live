@@ -40,9 +40,9 @@ import { attachToPipecat } from 'stork-live/pipecat'
 const face = attachToPipecat(client, canvas, { audioContext })   // before client.connect()
 ```
 
-`attachToPipecat` draws the face the bot named and moves its lips with the bot's voice. The avatar plays that voice itself, about a third of a second late, so lips and sound line up. Do not also attach the bot's audio track to an `<audio>` element, or the voice is heard twice. If the named face cannot be loaded, it reports the error and draws the default face.
+`attachToPipecat` draws the face the bot named and moves its lips with the bot's voice. The avatar plays that voice itself, 0.2 to 0.3 seconds late, so lips and sound line up. Budget for that in your turn latency: the agent does not see it. When the user interrupts, call `face.live.stop()` to cut the sound at once. Do not also attach the bot's audio track to an `<audio>` element, or the voice is heard twice. If the named face cannot be loaded, it reports the error and draws the default face.
 
-Browsers only start sound after a click. Open `new AudioContext({ sampleRate: 16000 })` in your click handler and pass it as `audioContext`.
+Browsers only start sound after a click. Open `new AudioContext()` in your click handler and pass it as `audioContext`.
 
 ## Running the example
 

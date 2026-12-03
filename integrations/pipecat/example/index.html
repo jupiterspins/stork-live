@@ -27,7 +27,7 @@ $('start').onclick = async () => {
   try {
     // browsers only start sound after a click, so open the audio context here
     const AC = window.AudioContext || window.webkitAudioContext
-    const audioContext = new AC({ sampleRate: 16000 }); audioContext.resume()
+    const audioContext = new AC(); audioContext.resume()
 
     client = new PipecatClient({ transport: new SmallWebRTCTransport(), enableMic: true })
     // draws the face the bot names and moves its lips with the bot's voice.

@@ -23,7 +23,7 @@ $('start').onclick = async () => {
   try {
     // browsers only start sound after a click, so open the audio context here
     const AC = window.AudioContext || window.webkitAudioContext
-    const audioContext = new AC({ sampleRate: 16000 }); audioContext.resume()
+    const audioContext = new AC(); audioContext.resume()
 
     const { url, token } = await (await fetch('/token')).json()   // minted by server.py
     room = new Room()

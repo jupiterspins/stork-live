@@ -7,7 +7,7 @@
 // 'a' when it names none). Pass `options.avatar` to show a face at once, before the agent joins.
 // It moves its lips with the agent's voice. The avatar plays that voice
 // itself, in step with the lips, so do not attach the agent's audio track to an <audio> element as well.
-// Browsers only start sound after a click: open a 16 kHz AudioContext in your click handler and pass it as `options.audioContext`.
+// Browsers only start sound after a click: open an AudioContext in your click handler and pass it as `options.audioContext`.
 // It follows agent participants only; pass `options.identity` to follow some other participant.
 // This file does not import livekit-client: it only uses the room you hand it.
 import { StorkLive } from './stork-live.js'

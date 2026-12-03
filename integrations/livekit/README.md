@@ -41,9 +41,9 @@ import { attachToRoom } from 'stork-live/livekit'
 const face = await attachToRoom(room, canvas, { audioContext })   // before or after room.connect()
 ```
 
-`attachToRoom` draws the face the agent named and moves its lips with the agent's voice. The avatar plays that voice itself, about a third of a second late, so lips and sound line up. Do not attach the agent's audio track to an `<audio>` element, and leave `<RoomAudioRenderer />` out, or the voice is heard twice.
+`attachToRoom` draws the face the agent named and moves its lips with the agent's voice. The avatar plays that voice itself, 0.2 to 0.3 seconds late, so lips and sound line up. Budget for that in your turn latency: the agent does not see it. When the user interrupts, call `face.live.stop()` to cut the sound at once. Do not attach the agent's audio track to an `<audio>` element, and leave `<RoomAudioRenderer />` out, or the voice is heard twice.
 
-Browsers only start sound after a click. Open `new AudioContext({ sampleRate: 16000 })` in your click handler and pass it as `audioContext`.
+Browsers only start sound after a click. Open `new AudioContext()` in your click handler and pass it as `audioContext`.
 
 `attachToRoom` follows agent participants only, and ignores a `stork.avatar` attribute set by
 anyone else. If the named face cannot be loaded, it reports the error and draws the default face.

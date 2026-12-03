@@ -8,6 +8,7 @@
 // a motion server (speech goes up a WebSocket, numbers come back) or a small model running in this page.
 // Blinks, head movement and the resting face are produced here, so the avatar is alive before, between and after speech.
 import { loadPack } from './pack.js'
+import { To16k } from './resample.js'
 import { GpuAvatar } from './gpu.js'
 import { LocalMotion } from './local-motion.js'
 export { LocalMotion }
@@ -98,7 +99,9 @@ export class StorkLive {
   async speak(source, { seconds } = {}) {
     this.stop()
     if (typeof MediaStreamTrack !== 'undefined' && source instanceof MediaStreamTrack) source = new MediaStream([source])
-    const AC = window.AudioContext || window.webkitAudioContext, ctx = this.ctx || (this.ctx = new AC({ sampleRate: 16000 })); if (ctx.state !== 'running') await ctx.resume()
+    // the voice is played at the device's own rate; only the lip model gets a 16 kHz copy (an audio context you set on `ctx` is used as it is)
+    const AC = window.AudioContext || window.webkitAudioContext, ctx = this.ctx || (this.ctx = new AC()); if (ctx.state !== 'running') await ctx.resume()
+    const to16 = ctx.sampleRate === 16000 ? null : new To16k(ctx.sampleRate)
     const motion = this.motionSrc || new ServerMotion(this.opts.motion.server)
     await motion.open(); const delay = this.opts.delay || motion.delay || 0.7
     let node, ended = null
@@ -119,7 +122,7 @@ export class StorkLive {
         const d = delay + Math.min(0.1, Math.max(0, 0.064 - (e.playbackTime - ctx.currentTime)))
         dl.delayTime.value = d; sp.tPlay = e.playbackTime + d                                  // sample 0 of the stream is heard at this audio-clock time
       }
-      motion.push(d); sp.sent += d.length
+      motion.push(to16 ? to16.push(d) : d); sp.sent += d.length
     }
     node.connect(proc); proc.connect(dl); dl.connect(ctx.destination)
     if (source instanceof AudioBuffer) node.start(); else if (source.play) { try { await source.play() } catch (e) {} }
@@ -131,7 +134,7 @@ export class StorkLive {
   stop() {
     const sp = this.speaking; if (!sp) return
     this.speaking = null
-    try { sp.proc.onaudioprocess = null; sp.node.disconnect(); sp.proc.disconnect(); setTimeout(() => { try { sp.dl.disconnect() } catch (e) {} }, 1500); if (sp.node.stop) sp.node.stop() } catch (e) {}
+    try { sp.proc.onaudioprocess = null; sp.node.disconnect(); sp.proc.disconnect(); sp.dl.disconnect(); if (sp.node.stop) sp.node.stop() } catch (e) {}
     if (!this.motionSrc) sp.motion.close()
   }
 

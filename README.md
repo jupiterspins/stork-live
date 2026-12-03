@@ -86,7 +86,11 @@ const clip = await audioContext.decodeAudioData(await (await fetch(ttsUrl)).arra
 await live.speak(clip)
 ```
 
-The avatar plays the sound itself, delayed by about a third of a second so the lips line up. Mute the original element or track so it is not heard twice.
+The avatar plays the sound itself, held back so the lips line up. Mute the original element or track so it is not heard twice.
+
+**Budget for the delay.** With the in-page lip model the voice is held back by 0.22 s, plus up to 0.06 s in browsers whose audio callback gives less lead (Firefox). So every reply is heard about 0.2 to 0.3 s later than it would be without the avatar, and your agent does not see that delay. When the user interrupts, call `live.stop()` (or `face.live.stop()` with the helpers): it cuts the sound at once, including what was still held back.
+
+**Sound quality.** The voice is played at the device's own sample rate, as your text-to-speech made it. Only the lip model gets a 16 kHz copy.
 
 ## In an app
 

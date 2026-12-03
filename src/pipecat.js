@@ -6,7 +6,7 @@
 // It draws the avatar the bot names (the `stork-avatar` server message that StorkLiveAvatar sends; 'a' when it names none)
 // and moves its lips with the bot's voice. Pass `options.avatar` to show a face at once, before the bot connects.
 // The avatar plays the bot's voice itself, in step with the lips, so do not attach the bot's audio track to an <audio> element.
-// Browsers only start sound after a click: open a 16 kHz AudioContext in your click handler and pass it as `options.audioContext`.
+// Browsers only start sound after a click: open an AudioContext in your click handler and pass it as `options.audioContext`.
 // This file does not import the Pipecat client: it only uses the client you hand it.
 import { StorkLive } from './stork-live.js'
 

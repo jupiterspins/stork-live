@@ -82,7 +82,7 @@ pc.ontrack = (e) => live.speak(e.streams[0])     // instead of audioEl.srcObject
 Gemini Live sends the reply as chunks of 24 kHz PCM, not as a WebRTC track. Play the chunks into a stream and give the avatar the stream:
 
 ```js
-const ctx = live.ctx = new AudioContext({ sampleRate: 16000 })   // in a click handler
+const ctx = live.ctx = new AudioContext()   // in a click handler
 const out = ctx.createMediaStreamDestination()
 live.speak(out.stream)
 

@@ -32,7 +32,7 @@ $('start').onclick = async () => {
   try {
     // browsers only start sound after a click, so open the audio context here
     const AC = window.AudioContext || window.webkitAudioContext
-    live.ctx = live.ctx || new AC({ sampleRate: 16000 }); live.ctx.resume()
+    live.ctx = live.ctx || new AC(); live.ctx.resume()
 
     client = new PipecatClient({
       transport: new SmallWebRTCTransport(),

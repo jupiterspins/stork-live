@@ -20,7 +20,7 @@ const fail = (e) => send({ type: 'error', message: String((e && e.message) || e)
 window.addEventListener('error', (e) => fail(e.message)); window.addEventListener('unhandledrejection', (e) => fail(e.reason))
 let StorkLive, live = null, ctx = null, out = null, playAt = 0, queue = Promise.resolve(), wanted = ${JSON.stringify(avatar)}, speakingUrl = 0
 const playing = new Set()
-const audio = () => { if (!ctx) { const AC = window.AudioContext || window.webkitAudioContext; ctx = new AC({ sampleRate: 16000 }) } if (ctx.state !== 'running') ctx.resume(); if (live) live.ctx = ctx; return ctx }
+const audio = () => { if (!ctx) { const AC = window.AudioContext || window.webkitAudioContext; ctx = new AC() } if (ctx.state !== 'running') ctx.resume(); if (live) live.ctx = ctx; return ctx }
 const mount = (name) => (queue = queue.then(async () => {
   const t0 = performance.now()
   if (live) { live.destroy(); live = null; out = null; const c = document.getElementById('c'), f = c.cloneNode(false); c.replaceWith(f) }

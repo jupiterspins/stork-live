@@ -14,7 +14,7 @@ try {
   const live = window.live = await StorkLive.mount($('c'), { avatar: Q.get('face') && Q.get('face') !== 'a' ? Q.get('face') : 'avatars/a', motion: Q.get('motion') === 'server' ? { server } : { local: true }, delay: Q.get('delay') ? +Q.get('delay') : undefined })
   say(`ready in ${Math.round(performance.now() - t0)} ms — avatar ${(live.bytes / 1e6).toFixed(1)} MB unpacked. She idles on her own; press a button.`)
   let sample = null
-  $('say').onclick = async () => { const AC = window.AudioContext || window.webkitAudioContext; live.ctx = live.ctx || new AC({ sampleRate: 16000 }); sample = sample || await live.ctx.decodeAudioData(await (await fetch('sample.wav')).arrayBuffer()); say('speaking…'); await live.speak(sample); say('done — frames drawn ' + live.stats.drawn + ', late ' + live.stats.late) }
+  $('say').onclick = async () => { const AC = window.AudioContext || window.webkitAudioContext; live.ctx = live.ctx || new AC(); sample = sample || await live.ctx.decodeAudioData(await (await fetch('sample.wav')).arrayBuffer()); say('speaking…'); await live.speak(sample); say('done — frames drawn ' + live.stats.drawn + ', late ' + live.stats.late) }
   $('mic').onclick = async () => { try { const st = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: false } }); say('listening — use headphones; press Stop to end'); window.__mic = st; live.speak(st) } catch (e) { say('microphone: ' + e.message) } }
   $('stop').onclick = () => { live.stop(); if (window.__mic) window.__mic.getTracks().forEach((t) => t.stop()); say('stopped') }
   for (const f of ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']) { const b = document.createElement('button'); b.textContent = 'Presenter ' + f.toUpperCase(); b.onclick = () => { const q = new URLSearchParams(location.search); q.set('face', f); location.search = q }; $('faces').appendChild(b) }
@@ -33,7 +33,7 @@ try {
   window.__test = async () => {     // automated check: alive while idle, then speaks the sample
     const c = $('c'), gl = live.g.gl, px = () => { const p = new Uint8Array(512 * 512 * 4); gl.readPixels(0, 0, 512, 512, gl.RGBA, gl.UNSIGNED_BYTE, p); return p }
     const a = px(); await new Promise((r) => setTimeout(r, 1200)); const b = px(); let d = 0; for (let i = 0; i < a.length; i += 16) d += Math.abs(a[i] - b[i])
-    const AC = window.AudioContext || window.webkitAudioContext; live.ctx = live.ctx || new AC({ sampleRate: 16000 }); const buf = await live.ctx.decodeAudioData(await (await fetch('sample.wav')).arrayBuffer())
+    const AC = window.AudioContext || window.webkitAudioContext; live.ctx = live.ctx || new AC(); const buf = await live.ctx.decodeAudioData(await (await fetch('sample.wav')).arrayBuffer())
     await live.speak(buf); return { idle_picture_changes: d > 1000, frames_drawn: live.stats.drawn, frames_late: live.stats.late, of: Math.round(buf.duration * 25) }
   }
 } catch (e) { say('ERROR: ' + (e.message || e)); window.__error = String(e) }
