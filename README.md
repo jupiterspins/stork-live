@@ -90,6 +90,8 @@ The avatar plays the sound itself, delayed by about a third of a second so the l
 
 ## In an app
 
+For React Native and Expo there is a ready component: [`stork-live-react-native`](sdk/react-native).
+
 The renderer is a web page, so on iOS and Android it runs inside the system web view: `WKWebView` on iOS, `WebView` on Android, with the page and avatar files bundled in the app or loaded from a server. It needs WebGL2, which every phone from the last several years has.
 
 ## Measured
@@ -123,6 +125,7 @@ The renderer is a web page, so on iOS and Android it runs inside the system web 
 | `src/livekit.js` | `attachToRoom`: draws the face a LiveKit agent names and follows its voice. |
 | `src/pipecat.js` | `attachToPipecat`: draws the face a Pipecat bot names and follows its voice. |
 | `integrations/livekit` | The LiveKit Agents plugin (Python). Not part of the npm package. |
+| `sdk/react-native` | `stork-live-react-native`, the React Native and Expo component. Its own npm package. |
 | `integrations/pipecat` | `pipecat-stork`, the Pipecat processor (Python). Not part of the npm package. |
 | `assets/idle.*` | Head-movement track, resting mouth, eye shapes. |
 | `assets/motion.*` | The in-page motion model's weights. |
