@@ -1,6 +1,6 @@
 {
   "name": "stork-live",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "A talking avatar drawn in the browser. Lips follow any audio. No server, no API key.",
   "type": "module",
   "license": "Apache-2.0",
@@ -10,9 +10,22 @@
     "url": "git+https://github.com/jupiterspins/stork-live.git"
   },
   "exports": {
-    ".": "./src/stork-live.js",
-    "./react": "./src/react.js",
-    "./livekit": "./src/livekit.js"
+    ".": {
+      "types": "./src/stork-live.d.ts",
+      "default": "./src/stork-live.js"
+    },
+    "./react": {
+      "types": "./src/react.d.ts",
+      "default": "./src/react.js"
+    },
+    "./livekit": {
+      "types": "./src/livekit.d.ts",
+      "default": "./src/livekit.js"
+    },
+    "./pipecat": {
+      "types": "./src/pipecat.d.ts",
+      "default": "./src/pipecat.js"
+    }
   },
   "files": [
     "src",
@@ -23,14 +36,22 @@
   ],
   "keywords": [
     "avatar",
-    "talking avatar",
-    "lip sync",
-    "voice agent",
     "gaussian splatting",
-    "webgl",
+    "gaussian-splatting",
+    "gemini-live",
+    "lip sync",
+    "lip-sync",
     "livekit",
+    "openai-realtime",
     "pipecat",
-    "realtime"
+    "realtime",
+    "sdk",
+    "talking avatar",
+    "talking-avatar",
+    "typescript",
+    "voice agent",
+    "voice-agent",
+    "webgl"
   ],
   "peerDependencies": {
     "react": ">=17"
@@ -39,5 +60,6 @@
     "react": {
       "optional": true
     }
-  }
+  },
+  "types": "./src/stork-live.d.ts"
 }

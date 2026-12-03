@@ -68,6 +68,8 @@ const pcClient = new PipecatClient({
 
 With the WebRTC transport the bot's track arrives with no participant, so test for "not local" as above.
 
+To choose the face in the bot's code, use [pipecat-stork](../integrations/pipecat): `StorkLiveAvatar(avatar="a")` in the pipeline and `attachToPipecat(client, canvas, { audioContext })` from `stork-live/pipecat` in the page.
+
 ## OpenAI Realtime (WebRTC)
 
 ```js

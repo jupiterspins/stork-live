@@ -1,0 +1,29 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "pipecat-stork"
+version = "0.1.0"
+description = "Stork Live avatars for Pipecat: a talking avatar the browser draws itself, with no API key and no per-minute charge"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.10"
+authors = [{ name = "Stork", email = "support@stork.ai" }]
+keywords = ["pipecat", "avatar", "voice", "ai", "realtime", "lip-sync", "stork"]
+classifiers = [
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "Topic :: Multimedia :: Sound/Audio",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Programming Language :: Python :: 3",
+]
+dependencies = ["pipecat-ai>=1.4.0"]
+
+[project.urls]
+Homepage = "https://www.stork.ai/live"
+Source = "https://github.com/jupiterspins/stork-live/tree/main/integrations/pipecat"
+Changelog = "https://github.com/jupiterspins/stork-live/blob/main/integrations/pipecat/CHANGELOG.md"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/pipecat_stork"]

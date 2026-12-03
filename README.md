@@ -1,6 +1,6 @@
 # Stork Live
 
-A talking avatar that the browser draws itself.
+A talking avatar SDK for voice agents, with no API key and no per-minute charge. The code is open source and the browser draws the face itself.
 
 The avatar is a file of about 8 MB. Once it has loaded, the page needs 16 numbers per video frame to make it speak.
 There is no video stream and no rendering server.
@@ -30,6 +30,8 @@ import { StorkLiveAvatar } from 'stork-live/react'
 ```
 
 For LiveKit, Pipecat, OpenAI Realtime and Gemini Live see [docs/voice-agents.md](docs/voice-agents.md).
+
+TypeScript types are included. Helpers that follow an agent for you: `attachToRoom` from `stork-live/livekit` and `attachToPipecat` from `stork-live/pipecat`.
 
 For LiveKit Agents there is also a plugin, [integrations/livekit](integrations/livekit): `stork.AvatarSession(avatar="a")` in the agent, `attachToRoom(room, canvas)` from `stork-live/livekit` in the page.
 
@@ -119,7 +121,9 @@ The renderer is a web page, so on iOS and Android it runs inside the system web 
 | `src/pack.js` | Loader for avatar and model packs. |
 | `src/local-motion.js` | The in-page motion model. |
 | `src/livekit.js` | `attachToRoom`: draws the face a LiveKit agent names and follows its voice. |
+| `src/pipecat.js` | `attachToPipecat`: draws the face a Pipecat bot names and follows its voice. |
 | `integrations/livekit` | The LiveKit Agents plugin (Python). Not part of the npm package. |
+| `integrations/pipecat` | `pipecat-stork`, the Pipecat processor (Python). Not part of the npm package. |
 | `assets/idle.*` | Head-movement track, resting mouth, eye shapes. |
 | `assets/motion.*` | The in-page motion model's weights. |
 | `examples/index.html` | A page with a sample sentence and a microphone demo. |
