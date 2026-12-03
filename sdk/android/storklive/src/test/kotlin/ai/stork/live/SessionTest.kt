@@ -36,9 +36,9 @@ class SessionTest {
 
     @Test fun bodyHasExactlyTheAgreedFields() {
         val withKey = json(Session.sessionBody("pk_stork_x", "a", "com.example.app", false))
-        assertEquals(mapOf("siteKey" to "pk_stork_x", "face" to "a", "client" to "android", "version" to "0.2.0", "platform" to "android", "app" to "com.example.app"), withKey)
+        assertEquals(mapOf("siteKey" to "pk_stork_x", "face" to "a", "client" to "android", "version" to "0.2.1", "platform" to "android", "app" to "com.example.app"), withKey)
         val debug = json(Session.sessionBody(null, "own", "com.example.app", true))
-        assertEquals(mapOf("face" to "own", "client" to "android", "version" to "0.2.0", "platform" to "android", "app" to "com.example.app", "debug" to true), debug)
+        assertEquals(mapOf("face" to "own", "client" to "android", "version" to "0.2.1", "platform" to "android", "app" to "com.example.app", "debug" to true), debug)
         assertEquals(mapOf("session" to "s\"1\\", "spokenMs" to 36040.0), json(Session.usageBody("s\"1\\", 36040)))
     }
 
@@ -53,7 +53,7 @@ class SessionTest {
             val first = got[0]
             assertEquals("/live/v1/session", first.path); assertEquals("pk_stork_x", json(first.body)["siteKey"])
             assertEquals(listOf("text/plain"), first.headers["content-type"]); assertNull(first.headers["origin"]); assertNull(first.headers["cookie"])
-            assertEquals(listOf("stork-live-android/0.2.0"), first.headers["user-agent"])
+            assertEquals(listOf("stork-live-android/0.2.1"), first.headers["user-agent"])
             s.report(0); assertEquals(1, got.size)                           // nothing spoken: nothing sent
             s.report(5000); s.report(5000); s.report(4000)                   // only a total that grew is sent
             assertEquals(2, got.size); assertEquals("/live/v1/usage", got[1].path)

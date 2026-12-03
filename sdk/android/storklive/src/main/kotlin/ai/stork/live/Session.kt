@@ -20,7 +20,7 @@ internal class Session(
     private val onNotice: (String) -> Unit,
 ) {
     companion object {
-        const val VERSION = "0.2.0"
+        const val VERSION = "0.2.1"
         const val API = "https://www.stork.ai/live/v1/"
         /** Where a tap on the band leads. */
         const val KEY_LINK = "https://www.stork.ai/dashboard/live?ref=live-key"

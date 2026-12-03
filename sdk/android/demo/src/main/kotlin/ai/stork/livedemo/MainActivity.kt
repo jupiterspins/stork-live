@@ -73,7 +73,7 @@ class MainActivity : Activity() {
             (if (n == 1) pcm else FloatArray(pcm.size * n) { pcm[it % pcm.size] }) to rate }
         button.setOnClickListener { val (pcm, rate) = sample; view.speak(pcm, rate) }
         view.onError = { e -> Log.e(tag, "avatar failed", e); say("failed: $e") }
-        view.onReady = { button.isEnabled = true; say("face a, idling"); if (test == "live") live(view, sample.first, sample.second) }
+        view.onReady = { android.util.Log.i("StorkLiveDemo", "ready"); button.isEnabled = true; say("face a, idling"); if (test == "live") live(view, sample.first, sample.second) }
         view.siteKey = intent.getStringExtra("siteKey")
         view.volume = intent.getFloatExtra("volume", 1f); view.tightQuads = intent.getBooleanExtra("tight", false)
         say("loading face a…")

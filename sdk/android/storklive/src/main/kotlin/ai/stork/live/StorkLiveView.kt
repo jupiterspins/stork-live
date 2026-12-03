@@ -13,6 +13,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.net.Uri
+import android.opengl.EGL14
 import android.opengl.GLES30
 import android.opengl.GLSurfaceView
 import android.os.Handler
@@ -144,14 +145,24 @@ public class StorkLiveView @JvmOverloads constructor(context: Context, attrs: At
             val assets = context.assets
             val idleP = idlePack ?: assets.open("storklive/idle.json").use { j -> assets.open("storklive/idle.bin").use { b -> AvatarPack.fromStreams(j, b) } }
             if (motion == null) motion = assets.open("storklive/motion.json").use { j -> assets.open("storklive/motion.bin").use { b -> LocalMotion(AvatarPack.fromStreams(j, b), idleP.floats("rest")) } }
-            idlePack = idleP; pack = avatar; countFace = face
-            queueEvent { build() }
+            idlePack = idleP
+            synchronized(loadLock) { pack = avatar; countFace = face; loadGen++ }   // together: the drawing thread reads them as one
+            // GLSurfaceView runs queued events as soon as its thread exists, which can be before it has a context (a cached avatar
+            // loads faster than the surface appears). Building then crashed inside the first GL call. With no context yet there is
+            // nothing to do here: onSurfaceCreated builds whatever `pack` holds. And when the surface came up in between and has
+            // already built this very load, building again would announce it ready twice.
+            queueEvent { if (EGL14.eglGetCurrentContext() != EGL14.EGL_NO_CONTEXT && builtGen != loadGen) build() }
         } catch (e: Throwable) { main.post { onError?.invoke(e) } } finally { loading = false }
     }
 
+    private val loadLock = Any()
+    @Volatile private var loadGen = 0     // goes up with every load()
+    private var builtGen = -1             // the load the renderer was last built for (drawing thread)
+
     private fun build() {   // drawing thread, context current
-        val p = pack ?: return
+        val (gen, p) = synchronized(loadLock) { loadGen to (pack ?: return) }
         try {
+            builtGen = gen
             renderer?.release(); renderer = null
             val r = AvatarRenderer(p, tightQuads = tightQuads)
             idle = idle ?: IdleDriver(p, idlePack!!, r.rig.km)
