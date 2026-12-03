@@ -31,6 +31,8 @@ import { StorkLiveAvatar } from 'stork-live/react'
 
 For LiveKit, Pipecat, OpenAI Realtime and Gemini Live see [docs/voice-agents.md](docs/voice-agents.md).
 
+Short guides for every SDK and voice agent are at [stork.ai/live/docs](https://www.stork.ai/live/docs); each page has a Markdown copy for coding agents (add `.md`), and everything is in one file at https://www.stork.ai/live/docs/all.md.
+
 TypeScript types are included. Helpers that follow an agent for you: `attachToRoom` from `stork-live/livekit` and `attachToPipecat` from `stork-live/pipecat`.
 
 For LiveKit Agents there is also a plugin, [integrations/livekit](integrations/livekit): `stork.AvatarSession(avatar="a")` in the agent, `attachToRoom(room, canvas)` from `stork-live/livekit` in the page.

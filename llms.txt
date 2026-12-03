@@ -48,3 +48,5 @@ Complete starters for "give my voice agent a face". Copy a folder, fill in `.env
 ## Pipecat package
 
 - [pipecat-stork](integrations/pipecat/README.md): `StorkLiveAvatar(avatar="a")` in a Pipecat pipeline names the face; `attachToPipecat(client, canvas)` from `stork-live/pipecat` draws it in the page. No video service, no key.
+
+Docs for every SDK and voice agent, as Markdown: https://www.stork.ai/live/llms.txt (all in one file: https://www.stork.ai/live/docs/all.md).
