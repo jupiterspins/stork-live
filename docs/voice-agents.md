@@ -1,6 +1,6 @@
 # Giving a voice agent a face
 
-Stork Live needs nothing on the agent's side: no plugin, no API key, no extra participant in the room. The agent speaks as it already does. In the page, hand the agent's audio track to the avatar. The avatar plays the voice itself, about a third of a second late, so lips and sound line up. Do not also play that track through an `<audio>` element, or it is heard twice.
+Stork Live needs nothing on the agent's side: no plugin, no key on the agent, no extra participant in the room. (The page that shows the face passes a free site key; see the README.) The agent speaks as it already does. In the page, hand the agent's audio track to the avatar. The avatar plays the voice itself, about a third of a second late, so lips and sound line up. Do not also play that track through an `<audio>` element, or it is heard twice.
 
 Each snippet below was run against a real agent on 2 December 2026, in Chrome, with `stork-live` 0.1.0 loaded from the CDN. In every run the lips followed the agent's voice and no frame arrived late.
 

@@ -8,7 +8,7 @@ This integration is built and maintained by Stork, the company behind Stork Live
 
 A Stork Live avatar is a file of about 8 MB that the browser downloads and draws. A small model in the page moves the lips from the bot's voice. So:
 
-- there is no API key and no account, and nothing is billed per minute. The library faces are free and carry a "Powered by stork.ai" mark;
+- sessions are free and unlimited, and nothing is billed per minute. The page passes a free site key (`siteKey`, from stork.ai/dashboard/live; not needed on localhost). The library faces are free and carry a "Powered by stork.ai" mark;
 - the bot produces no video, and its audio is not changed or redirected;
 - the only thing the bot does is tell the page which face to draw.
 

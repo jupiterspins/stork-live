@@ -8,7 +8,7 @@ A Stork Live avatar is drawn by the user's browser. The lip movement is also wor
 
 - No avatar worker joins the room, and there is no video track.
 - The agent keeps publishing its voice to the room as usual. Nothing is redirected.
-- There is no API key and no per-minute charge. The library faces are free and carry a "Powered by stork.ai" mark.
+- Sessions are free and unlimited, with no per-minute charge. The page passes a free site key (`siteKey`, from stork.ai/dashboard/live; not needed on localhost). The library faces are free and carry a "Powered by stork.ai" mark.
 
 The plugin tells the frontend which avatar to draw, through the `stork.avatar` attribute on the agent participant. Your frontend draws it with the [`stork-live`](https://www.npmjs.com/package/stork-live) npm package. A standard LiveKit video renderer shows nothing, because there is no video.
 
