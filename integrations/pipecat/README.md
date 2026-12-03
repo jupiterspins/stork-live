@@ -17,7 +17,7 @@ A Stork Live avatar is a file of about 8 MB that the browser downloads and draws
 ## Installation
 
 ```bash
-pip install "pipecat-stork @ git+https://github.com/jupiterspins/stork-live#subdirectory=integrations/pipecat"
+pip install pipecat-stork        # or: uv add pipecat-stork
 ```
 
 ## Usage with a Pipecat pipeline
