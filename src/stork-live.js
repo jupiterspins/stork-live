@@ -112,7 +112,8 @@ export class StorkLive {
       node = ctx.createMediaStreamSource(source)
     }
     else { node = this._elNode && this._el === source ? this._elNode : (this._el = source, this._elNode = ctx.createMediaElementSource(source)); ended = new Promise((r) => source.addEventListener('ended', r, { once: true })) }
-    const proc = ctx.createScriptProcessor(1024, 1, 1), dl = ctx.createDelay(3); dl.delayTime.value = delay
+    // blocks of 43 to 64 ms at any rate: short enough to stay close to live, long enough that a busy page rarely misses one
+    const proc = ctx.createScriptProcessor(ctx.sampleRate > 32000 ? 2048 : 1024, 1, 1), dl = ctx.createDelay(3); dl.delayTime.value = delay
     const sp = this.speaking = { ctx, motion, node, proc, dl, tPlay: Infinity, sent: 0 }; this.frames.clear(); this.stats = { drawn: 0, late: 0 }
     motion.onFrames = (f0, v) => { if (this.speaking !== sp) return; for (let i = 0; i < v.length / KM; i++) this.frames.set(f0 + i, v.slice(i * KM, (i + 1) * KM)) }
     proc.onaudioprocess = (e) => {
@@ -122,6 +123,13 @@ export class StorkLive {
         const d = delay + Math.min(0.1, Math.max(0, 0.064 - (e.playbackTime - ctx.currentTime)))
         dl.delayTime.value = d; sp.tPlay = e.playbackTime + d                                  // sample 0 of the stream is heard at this audio-clock time
       }
+      // The lip model counts time in samples; the listener hears by the audio clock. A busy page hands over slightly fewer samples than
+      // the clock has run (a missed block, or a little lost at a time), and every later lip frame would then come late for the rest of
+      // the stream. So whenever the count is more than 12 ms behind the clock, the model is given that much silence to catch up.
+      const rate = ctx.sampleRate; if (sp.t0 === undefined) { sp.t0 = e.playbackTime; sp.fed = 0 }
+      const lack = Math.round((e.playbackTime - sp.t0) * rate) - sp.fed
+      if (lack > 0.012 * rate) { const z = new Float32Array(lack); motion.push(to16 ? to16.push(z) : z); sp.fed += lack; sp.caughtUp = (sp.caughtUp || 0) + lack / rate }
+      sp.fed += d.length
       motion.push(to16 ? to16.push(d) : d); sp.sent += d.length
     }
     node.connect(proc); proc.connect(dl); dl.connect(ctx.destination)

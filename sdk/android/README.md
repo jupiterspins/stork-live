@@ -69,7 +69,7 @@ The app needs the `INTERNET` permission to download avatars (the library's manif
 - No audio focus handling, no reaction to a headset being unplugged.
 - The avatar's whole file (13.7 MB) stays in memory while the view lives, so that the textures can be rebuilt after the graphics context is lost.
 - The mark's bird is drawn by `android.graphics` where the web uses a 2D canvas: same place, size, angle and timing, but its outline is smoothed slightly differently (see the numbers). The bird's drop shadow while flying is built by hand (a blurred copy of its alpha).
-- Published to Maven Central only once the first release has been made (see "Publishing"); until then use it as a Gradle module.
+- Version 0.1.0 is on Maven Central (released 2 December 2026, and installed from there into a fresh project).
 
 ## Build
 
