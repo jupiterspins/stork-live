@@ -2,6 +2,7 @@ import XCTest
 import Foundation
 import Metal
 import CoreGraphics
+import QuartzCore
 @_spi(Testing) @testable import StorkLive
 
 /// These tests read a real avatar file. They look for face `a` in $STORKLIVE_AVATARS, then in a `stork-live-avatars` folder beside this repo
@@ -227,5 +228,119 @@ final class AvatarPackTests: XCTestCase {
         var last: [Float] = [], o = 0
         while o < pcm.count { if let r = motion.push(Array(pcm[o..<min(o + 1024, pcm.count)])) { last = Array(r.controls.suffix(16)) }; o += 1024 }
         XCTAssertEqual(last, rest)
+    }
+
+    // MARK: live audio (muted; these run in real time and need an audio output)
+
+    /// Made-up speech-like sound: a swept, pulsing tone.
+    static func tone(seconds: Double, rate: Double) -> [Float] {
+        (0..<Int(seconds * rate)).map { let t = Double($0) / rate; return Float(0.3 * sin(2 * Double.pi * (160 + 200 * t) * t) * (0.6 + 0.4 * sin(2 * Double.pi * 4 * t))) }
+    }
+
+    /// Calls `mouth(at:)` once per video frame, as the view does, until `until` returns true or `seconds` have passed. Returns the times frames were shown.
+    @discardableResult static func tick(_ sp: SpeechSession, seconds: Double, until: (() -> Bool)? = nil) -> [Double] {
+        var shown: [Double] = []; let end = CACurrentMediaTime() + seconds; var next = CACurrentMediaTime()
+        while CACurrentMediaTime() < end {
+            let now = CACurrentMediaTime()
+            if sp.mouth(at: now) != nil { shown.append(now) }
+            if let u = until, u() { break }
+            next += 0.04; let wait = min(next, end) - CACurrentMediaTime(); if wait > 0 { usleep(UInt32(wait * 1e6)) }
+        }
+        return shown
+    }
+
+    func liveSession() throws -> SpeechSession {
+        let sp = SpeechSession(motion: try LocalMotion.bundled(), delay: nil, volume: 0)
+        do { try sp.append([0], sampleRate: 16000) } catch { throw XCTSkip("no audio output here: \(error)") }     // starts the audio engine; counts as reply 1
+        sp.interrupt()
+        return sp
+    }
+
+    func burstyReply(rate: Double) throws {
+        let sp = try liveSession()
+        XCTAssertEqual(sp.delay, 0.319, accuracy: 1e-9)
+        // ---- reply 1: 3 s of sound arriving in 0.25 s, in pieces of 20 to 200 ms
+        let sound = AvatarPackTests.tone(seconds: 3, rate: rate), sizes = [0.02, 0.2, 0.05, 0.12, 0.2, 0.08, 0.03, 0.15]
+        let a0 = CACurrentMediaTime(); var o = 0, k = 0
+        while o < sound.count {
+            let n = min(sound.count - o, Int(sizes[k % sizes.count] * rate)); k += 1
+            try sp.append(Array(sound[o..<(o + n)]), sampleRate: rate); o += n
+            if k % 3 == 0 { usleep(20_000) }
+        }
+        XCTAssertLessThan(CACurrentMediaTime() - a0, 1.0, "the burst should arrive much faster than real time")
+        XCTAssertTrue(sp.isOpen); XCTAssertEqual(sp.replies, 2)
+        XCTAssertEqual(sp.audioSeconds, 3, accuracy: 0.001)
+        XCTAssertEqual(sp.heardEnd - sp.tPlay, 3, accuracy: 0.005, "queued without gaps: three seconds of sound end three seconds after they start")
+        XCTAssertEqual(sp.tStart - a0, sp.delay, accuracy: 0.05, "the first piece leaves for the loudspeaker `delay` after it arrived")
+        let tPlay1 = sp.tPlay
+        let shown = AvatarPackTests.tick(sp, seconds: 6) { !sp.isOpen }
+        // the lip-frame schedule: frame f is due at tPlay + (f - 1) / 25, so frames start with the sound and stop with it (plus the model's short tail)
+        XCTAssertEqual(sp.late, 0, "nothing is late")
+        XCTAssertGreaterThanOrEqual(sp.drawn, 75); XCTAssertLessThanOrEqual(sp.drawn, 75 + 27)
+        XCTAssertEqual(try XCTUnwrap(shown.first), tPlay1, accuracy: 0.09)
+        XCTAssertGreaterThan(try XCTUnwrap(shown.last), tPlay1 + 2.9)
+        XCTAssertEqual(try XCTUnwrap(sp.firstLipSeconds), sp.tPlay - a0, accuracy: 0.09)
+        XCTAssertFalse(sp.isOpen, "a second without sound ends the reply")
+        XCTAssertLessThan(sp.framesWaiting, 5)
+        // ---- a gap, then reply 2 starts cleanly on a new time line
+        AvatarPackTests.tick(sp, seconds: 0.5)
+        let b0 = CACurrentMediaTime()
+        try sp.append(Array(sound[0..<Int(2 * rate)]), sampleRate: rate)
+        XCTAssertEqual(sp.replies, 3); XCTAssertEqual(sp.drawn, 0); XCTAssertEqual(sp.late, 0)
+        XCTAssertEqual(sp.tStart - b0, sp.delay, accuracy: 0.05)
+        XCTAssertEqual(sp.heardEnd - sp.tPlay, 2, accuracy: 0.005)
+        // ---- interrupted 0.8 s in: queued sound is dropped and no more frames are given
+        let before = AvatarPackTests.tick(sp, seconds: 0.8 + sp.delay)
+        XCTAssertGreaterThan(before.count, 12)
+        sp.interrupt()
+        XCTAssertFalse(sp.isOpen); XCTAssertEqual(sp.framesWaiting, 0)
+        XCTAssertNil(sp.mouth(at: CACurrentMediaTime()))
+        let after = AvatarPackTests.tick(sp, seconds: 0.4)
+        XCTAssertEqual(after.count, 0, "no lip frames after an interruption")
+        XCTAssertEqual(sp.late, 0)
+        // ---- and the next reply after the interruption is clean again
+        try sp.append(Array(sound[0..<Int(0.6 * rate)]), sampleRate: rate)
+        XCTAssertEqual(sp.replies, 4)
+        let third = AvatarPackTests.tick(sp, seconds: 3) { !sp.isOpen }
+        XCTAssertGreaterThanOrEqual(third.count, 15); XCTAssertEqual(sp.late, 0)
+    }
+
+    func testBurstyLiveAudioAt24kHz() throws { try burstyReply(rate: 24000) }
+    func testBurstyLiveAudioAt16kHz() throws { try burstyReply(rate: 16000) }
+
+    func testLiveAudioPausesAndStaysBounded() throws {
+        let sp = try liveSession()
+        let rate = 24000.0, sound = AvatarPackTests.tone(seconds: 1, rate: rate)
+        // a stream that keeps up in real time (100 ms pieces every 100 ms) is joined without gaps
+        let a0 = CACurrentMediaTime()
+        for i in 0..<8 {
+            try sp.append(Array(sound[(i * 2400)..<((i + 1) * 2400)]), sampleRate: rate)
+            AvatarPackTests.tick(sp, seconds: a0 + Double(i + 1) * 0.1 - CACurrentMediaTime())
+        }
+        XCTAssertEqual(sp.heardEnd - sp.tPlay, 0.8, accuracy: 0.001, "no silence was put between pieces that arrived on time")
+        XCTAssertEqual(sp.replies, 2)
+        // a pause of 0.5 s inside the reply is filled with silence: same reply, one time line, and the pause is on it
+        AvatarPackTests.tick(sp, seconds: 0.5)
+        let b = CACurrentMediaTime()
+        try sp.append(sound, sampleRate: rate)
+        XCTAssertEqual(sp.replies, 2)
+        XCTAssertEqual(sp.heardEnd - sp.tPlay, (b - a0) + 1.0, accuracy: 0.06, "the late piece is heard `delay` after it arrived")
+        AvatarPackTests.tick(sp, seconds: 4) { !sp.isOpen }
+        XCTAssertEqual(sp.late, 0)
+        // many short replies: nothing accumulates
+        for _ in 0..<6 {
+            try sp.append(Array(sound[0..<4800]), sampleRate: rate)
+            AvatarPackTests.tick(sp, seconds: 0.3)
+            sp.interrupt()
+            XCTAssertEqual(sp.framesWaiting, 0)
+        }
+        // sound that nobody shows (no view ticking) keeps at most three minutes of frames
+        let long = [Float](repeating: 0, count: 16000 * 30)
+        for _ in 0..<8 { try sp.append(long, sampleRate: 16000) }                    // four minutes
+        let deadline = CACurrentMediaTime() + 20
+        while sp.modelMsPerSecond == 0 || CACurrentMediaTime() < deadline { if sp.framesWaiting > 4400 { break }; usleep(50_000) }
+        usleep(500_000)
+        XCTAssertLessThanOrEqual(sp.framesWaiting, 4501 + 30)
+        sp.interrupt()
     }
 }

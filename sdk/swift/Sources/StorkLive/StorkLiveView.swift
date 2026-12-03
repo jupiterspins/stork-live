@@ -46,6 +46,9 @@ public struct StorkLiveStats: Codable {
     public var lipFramesDrawn = 0, lipFramesLate = 0
     /// Lip-model work per second of speech, and the head start it is given (how long the sound is held back).
     public var modelMsPerSecondOfSpeech = 0.0, speechDelaySeconds = 0.0
+    /// The newest reply: seconds of sound received, and seconds from its first piece arriving to its first lip frame on screen. `replies` counts them.
+    public var speechAudioSeconds = 0.0, firstLipFrameAfterSeconds = 0.0
+    public var replies = 0
     public var speaking = false
 }
 
@@ -122,15 +125,17 @@ public final class StorkLiveView: MTKView {
     private var collector = StatsCollector()
     private var snapshots: [(CGImage?) -> Void] = []
     private var speech: SpeechSession?
-    private var motion: LocalMotion?
     /// Loudness of the avatar's voice, 0 to 1.
-    public var volume: Float = 1
-    /// Seconds the sound is held back so the lips can keep up; nil uses what the lip model asks for (0.215 s).
+    public var volume: Float = 1 { didSet { speech?.volume = volume } }
+    /// Seconds a piece of sound is held back so the lips can keep up; nil uses the web client's head start (the lip model's 0.215 s + 0.064 s) plus one video frame: 0.319 s.
+    /// Set it before the first speech.
     public var speechDelay: Double? = nil
     /// Called (off the main thread) with every finished picture and the moment of its video frame on the clock of CACurrentMediaTime(). For recording.
     public var onFrame: ((CGImage, Double) -> Void)?
-    /// When the first sample of the current speech is (or was) heard, on the same clock; nil before any sound has arrived.
-    public var speechStartTime: Double? { speech.flatMap { $0.tPlay == .infinity ? nil : $0.tPlay } }
+    /// When the first sample of the reply now being spoken is heard, on the same clock; nil while she is not speaking.
+    public var speechStartTime: Double? { speech.flatMap { $0.isOpen ? $0.tPlay : nil } }
+    /// When the last sound queued so far will have been heard, on the same clock; nil while she is not speaking.
+    public var speechEndTime: Double? { speech.flatMap { $0.isOpen ? $0.heardEnd : nil } }
     private var loading: Task<Void, Never>?
 
     /// `avatar`: a library name ("a"), an address without extension ("https://…/a"), or a file path without extension. nil: call `load` later.
@@ -201,10 +206,13 @@ public final class StorkLiveView: MTKView {
 
     public var stats: StorkLiveStats {
         var s = collector.stats
-        if let sp = speech { s.lipFramesDrawn = sp.drawn; s.lipFramesLate = sp.late; s.modelMsPerSecondOfSpeech = sp.modelMsPerSecond; s.speechDelaySeconds = sp.delay; s.speaking = sp.isActive }
+        if let sp = speech {
+            s.lipFramesDrawn = sp.drawn; s.lipFramesLate = sp.late; s.modelMsPerSecondOfSpeech = sp.modelMsPerSecond; s.speechDelaySeconds = sp.delay; s.speaking = sp.isOpen
+            s.speechAudioSeconds = sp.audioSeconds; s.firstLipFrameAfterSeconds = sp.firstLipSeconds ?? 0; s.replies = sp.replies
+        }
         return s
     }
-    /// Start measuring afresh (frame counts and times; the speech counters restart with each speech).
+    /// Start measuring afresh (frame counts and times; the speech counters restart with each reply).
     public func resetStats() { collector = StatsCollector() }
 
     // MARK: speaking
@@ -217,31 +225,30 @@ public final class StorkLiveView: MTKView {
 
     /// Speaks mono samples (-1 to 1) at any sample rate. Returns when she has finished.
     public func speak(pcm: [Float], sampleRate: Double) async throws {
-        let sp = try beginSpeech()
+        let sp = try session()
+        sp.interrupt()
         try sp.append(pcm, sampleRate: sampleRate)
-        // the web client's audio graph keeps running for `delay + 0.4` s after the source ends; that silence lets the model finish the last frames
-        sp.feed([Float](repeating: 0, count: Int((sp.delay + 0.4) * LipModel.sampleRate)))
-        let end = sp.tPlay + sp.secondsHeard + 0.4
-        while speech === sp, sp.isActive, CACurrentMediaTime() < end { try? await Task.sleep(nanoseconds: 20_000_000) }
-        if speech === sp { stop() }
+        let reply = sp.replies, end = sp.heardEnd + 0.4                                // as the web client: 0.4 s after the last sound is heard
+        while sp.isOpen, sp.replies == reply, CACurrentMediaTime() < end { try? await Task.sleep(nanoseconds: 20_000_000) }
+        if sp.isOpen, sp.replies == reply { sp.interrupt() }
     }
 
-    /// Live sound, piece by piece (a microphone, a voice agent's stream): mono samples at any sample rate, as they arrive.
-    /// The first piece starts a speech; `stop()` ends it. Each piece is heard `speechDelay` after it was appended.
+    /// Live sound, piece by piece (a voice agent's reply, a microphone): mono samples (-1 to 1) at any sample rate, as they arrive. Call it on the main thread.
+    ///
+    /// Pieces may come in bursts, faster than real time: they are queued and played without gaps, each one `speechDelay` after it arrived at the
+    /// earliest, and the lips follow what is heard. A short pause in the stream becomes silence; after a pause of more than a second the next
+    /// piece starts a new reply. `stop()` drops what is queued (an interruption).
     public func appendAudio(_ pcm: [Float], sampleRate: Double) throws {
-        let sp: SpeechSession
-        if let s = speech, s.isActive { sp = s } else { sp = try beginSpeech() }
-        try sp.append(pcm, sampleRate: sampleRate)
+        try session().append(pcm, sampleRate: sampleRate)
     }
 
-    /// Ends the speech; the mouth eases back to rest.
-    public func stop() { speech?.stop() }
+    /// Ends the speech at once: queued sound is dropped and the mouth eases back to rest.
+    public func stop() { speech?.interrupt() }
 
-    private func beginSpeech() throws -> SpeechSession {
+    private func session() throws -> SpeechSession {
         guard isReady else { throw SpeechError.notReady }
-        stop()
-        if motion == nil { motion = try LocalMotion.bundled() }
-        let sp = try SpeechSession(motion: motion!, delay: speechDelay, volume: volume)
+        if let sp = speech { return sp }
+        let sp = SpeechSession(motion: try LocalMotion.bundled(), delay: speechDelay, volume: volume)
         speech = sp
         return sp
     }

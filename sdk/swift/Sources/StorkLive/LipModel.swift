@@ -129,7 +129,7 @@ public final class LipModel {
 public final class LocalMotion {
     public let model: LipModel
     private let rest: [Float]?
-    private var rms: [Double] = [], acc: [Float] = [], gate = 0.0
+    private var rms: [Double] = [], rmsBase = 0, acc: [Float] = [], gate = 0.0    // rms[i] is the loudness of 40 ms frame rmsBase + i
 
     /// Seconds the sound must be held back so that the lips and the voice line up.
     public var delay: Double { Double(model.lookAhead * 40 + 75 + 60) / 1000 }
@@ -143,7 +143,7 @@ public final class LocalMotion {
     }
 
     /// Start a new stream.
-    public func open() { model.reset(); rms = []; acc = []; gate = 0 }
+    public func open() { model.reset(); rms = []; rmsBase = 0; acc = []; gate = 0 }
 
     /// Feed 16 kHz mono sound. Returns the first new frame's number and 16 controls per new frame, or nil when no frame became computable.
     public func push(_ pcm: [Float]) -> (firstFrame: Int, controls: [Float])? {
@@ -157,12 +157,14 @@ public final class LocalMotion {
         for (i, e) in out.enumerated() {
             var y = e.controls; let f = e.frame
             if let rest = rest {
-                var loud = 0.0; var k = max(0, f - 2); while k < min(rms.count, f + 4) { loud = max(loud, rms[k]); k += 1 }
+                var loud = 0.0; var k = max(rmsBase, f - 2); while k < min(rmsBase + rms.count, f + 4) { loud = max(loud, rms[k - rmsBase]); k += 1 }
                 let tgt = loud > 0.012 ? 1.0 : 0.0; gate = tgt > gate ? tgt : max(0, gate - 0.17)
                 for j in 0..<KM { y[j] = Float(Double(rest[j]) + gate * (Double(y[j]) - Double(rest[j]))) }
             }
             for j in 0..<KM { v[i * KM + j] = y[j] }
         }
+        // loudness older than the newest frame can use is dropped, so a long stream does not grow (the JavaScript keeps it all)
+        let drop = min(rms.count, out[out.count - 1].frame - 2 - rmsBase); if drop > 256 { rms.removeFirst(drop); rmsBase += drop }
         return (out[0].frame, v)
     }
 }

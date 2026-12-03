@@ -2,11 +2,20 @@
 
 A native port of the [Stork Live](https://www.stork.ai/live) avatar renderer: the same ~137,600 Gaussians, drawn with Metal instead of WebGL2. iOS 16+ and macOS 13+, no third-party dependencies.
 
-**Status: milestone 3.** She idles, and she speaks: give the view a sound file or a live audio stream and her lips follow it, with the sound played in step. The picture matches the web renderer's, the lip model matches the web client's to 3 parts in a million, and the mark of free avatars is drawn. It has run on one iPhone (15 Pro Max).
+**Status: milestone 4.** She idles, speaks a sound file, and speaks for a live voice agent: hand the view the agent's audio as it arrives and her lips follow what is heard. The picture matches the web renderer's, the lip model matches the web client's to 3 parts in a million, and the mark of free avatars is drawn. It has run on one iPhone (15 Pro Max), including with a real agent (Gemini Live).
+
+## Install
+
+In Xcode: File > Add Package Dependencies, and give this repository's address. In a `Package.swift`:
+
+```swift
+dependencies: [.package(url: "https://github.com/jupiterspins/stork-live.git", from: "<version>")],
+targets: [.target(name: "App", dependencies: [.product(name: "StorkLive", package: "stork-live")])]
+```
+
+The manifest at the repository's root offers the library only (iOS 16+, macOS 13+, no dependencies). This folder, `sdk/swift`, has its own manifest with the command-line tool and the tests.
 
 ## Use it
-
-Add the package (`sdk/swift` of this repository), then in SwiftUI:
 
 ```swift
 import SwiftUI
@@ -26,12 +35,30 @@ struct Presenter: View {
 }
 ```
 
-Live sound from a voice agent, piece by piece as it arrives (mono floats at any sample rate):
+## With a live agent
+
+Voice agents (Gemini Live, OpenAI Realtime, your own text-to-speech) send a reply as pieces of PCM, usually faster than it can be spoken. Hand each piece over as it arrives, on the main thread:
 
 ```swift
-try face.appendAudio(samples, sampleRate: 24000)   // the first piece starts her speaking; each piece is heard 0.215 s after you append it
-face.stop()                                         // when the turn is over
+// a piece of the agent's reply: 16-bit little-endian mono PCM at 24 kHz
+func received(_ data: Data) {
+    var samples = [Float](repeating: 0, count: data.count / 2)
+    data.withUnsafeBytes { raw in
+        for i in 0..<samples.count { samples[i] = Float(Int16(littleEndian: raw.loadUnaligned(fromByteOffset: i * 2, as: Int16.self))) / 32768 }
+    }
+    try? face.appendAudio(samples, sampleRate: 24000)
+}
+
+func userInterrupted() { face.stop() }          // drops what is queued; her mouth eases back to rest
 ```
+
+- Pieces are queued and played without gaps at the rate they come in; the lip model gets them at once (resampled to 16 kHz), so her lips are ready before the sound is.
+- The first piece of a reply is heard 0.32 s after it arrives (`speechDelay`): the lip model's head start. Lip frame f is due at tPlay + (f - 1) / 25, as on the web.
+- If the stream stalls, the pause becomes silence and the reply carries on; after more than a second without sound the reply is over, and the next piece starts a new one. You do not have to say when a reply ends.
+- After `stop()`, ignore what the agent still sends for that turn: a piece appended after `stop()` starts a new reply.
+- `stats` has, for the newest reply: `speechAudioSeconds`, `firstLipFrameAfterSeconds`, `lipFramesDrawn`, `lipFramesLate`.
+
+`Demo/StorkLiveDemo/AgentDemo.swift` is a complete Gemini Live client in about 100 lines of URLSession.
 
 ## What works
 
@@ -40,7 +67,8 @@ face.stop()                                         // when the turn is over
 - **The mark.** An avatar file that carries `wm_pill_png`, `wm_bird_png` and `wm_meta` (every free library face) is always drawn with the "Powered by stork.ai" lockup and the bird's 26-second round, a port of `setWatermark` / `_wmDraw`. There is no option to turn it off. A file without those entries shows none. In `StorkLiveView` the lockup is a link, as on the web.
 - `StorkLiveView` (an `MTKView`; `StorkLiveAvatarView` in SwiftUI) runs the idle behaviour of `_tick` in `src/stork-live.js`: a 25-a-second clock, the blink schedule, the head track and resting mouth from the idle assets (bundled in the package), and `setMouth(_:)` for mouth controls from outside. It does not wait on the main thread: per-frame data goes into a ring of three buffers, the sort runs on a background queue and a frame is drawn with the newest order that has arrived (one frame old in practice), and frames are handed to the display without waiting for the graphics chip. `stats` reports frames drawn, frame time, processor and graphics-chip time.
 - **The lip model.** `LipModel` is `src/local-motion.js` in Swift with Accelerate: log-mel front end (512-point FFT, 80 bands, 10 ms hop), two convolutions, two GRU layers, the output head, and the same streaming bookkeeping, so it can be fed pieces of any size. `LocalMotion` adds the silence gate. The weights (`assets/motion.*`) are bundled in the package. Nothing leaves the device.
-- **Speaking.** `speak(url:)`, `speak(pcm:sampleRate:)`, `appendAudio(_:sampleRate:)` and `stop()` on `StorkLiveView` follow `speak` in `src/stork-live.js`, with AVAudioEngine for Web Audio: the sound is resampled to 16 kHz, goes to the model at once and to the loudspeaker 0.215 s later, video frame f is due at tPlay + (f - 1) / 25, the mouth eases back to rest when frames run out, and `stats.lipFramesDrawn` / `lipFramesLate` are counted as the web client counts `stats.drawn` / `stats.late`. On iOS the audio session is set to playback (spoken audio).
+- **Speaking.** `speak(url:)`, `speak(pcm:sampleRate:)`, `appendAudio(_:sampleRate:)` and `stop()` on `StorkLiveView` follow `speak` in `src/stork-live.js`, with AVAudioEngine for Web Audio: the sound goes to the model at once (resampled to 16 kHz) and to the loudspeaker a moment later, video frame f is due at tPlay + (f - 1) / 25, the mouth eases back to rest when frames run out, and `stats.lipFramesDrawn` / `lipFramesLate` are counted as the web client counts `stats.drawn` / `stats.late`. On iOS the audio session is set to playback (spoken audio).
+- **Live audio.** `appendAudio` takes a voice agent's reply in bursts at any sample rate: gapless queueing, pauses filled with silence, a new reply after a pause of more than a second, `stop()` as interruption, and nothing that grows over a long session (see "With a live agent").
 - `storklive-render` (macOS command line) draws frames offscreen and writes PNG files, opens the live view for a few seconds (optionally speaking a file) and prints its statistics, or dumps the lip model's track for a WAV file.
 - `Demo/` is an iOS app that shows one library face full width, has her say a sentence, and records what it drew.
 - Parity tools in `Tools/` compare the picture and the lip model's output with the web client's.
@@ -59,8 +87,10 @@ let image = renderer.makeCGImage()                        // or renderer.readRGB
 
 - **No microphone helper.** `appendAudio` takes samples; capturing a microphone or a WebRTC track and handing its samples over is up to the app.
 - **No motion server.** Only the on-device model is ported (`ServerMotion` of the web client is not).
-- A live stream that arrives in bursts or stalls is played as it comes; if the stream falls behind real time the lips run ahead of the voice until the next `stop()`. (The web client has the same weakness in a different form.)
-- The sound is played at 16 kHz mono, as the web client plays it.
+- A live stream that delivers slower than real time is played with pauses (each filled with silence); nothing stretches or skips sound to catch up. A stream that arrives in real time with more than about 30 ms of jitter gets short silences put in.
+- The head start is 0.32 s, one video frame (0.04 s) more than the web client's, because this client looks a lip frame up once per video frame.
+- Audio interruptions (a phone call), route changes (headphones, Bluetooth) and Bluetooth's long output delay are not handled or tested.
+- The sound is played mono at the sample rate it is given.
 - The avatar is downloaded again on every launch (URLSession's own cache aside); there is no on-disk store.
 - Measured on one phone only (iPhone 15 Pro Max). Older and smaller devices, iPad, and Intel Macs are untested.
 - The mark's bird is drawn by CoreGraphics where the web uses a 2D canvas: same place, size, angle and timing, but its edges are smoothed slightly differently (see the numbers below).
@@ -148,7 +178,30 @@ Measured on 2026-12-02 on an iPhone 15 Pro Max (A17 Pro, iOS 27.2.1), Release bu
 | start of a frame's work to drawn | 11.3 ms mean, 18.6 ms at the 95th percentile | 11.1 ms mean, 18.5 ms at the 95th percentile |
 | memory (phys_footprint) | 198 MB | 184 MB after the sentence; 212 MB after recording the movie |
 
-Thermal state at the end (about 27 s after launch): nominal. The recorded movie has 249 pictures (1 dropped by the recorder) over 9.96 s, and its sound starts 0.223 s in. (A longer idle run in milestone 2: 507 frames in 20 s, none skipped, 208 MB.)
+Thermal state at the end (about 27 s after launch): nominal. The recorded movie has 249 pictures (1 dropped by the recorder) over 9.96 s, and its sound starts 0.223 s in. (A longer idle run in milestone 2: 507 frames in 20 s, none skipped, 208 MB.) These numbers are from before the head start was lengthened from 0.215 s to 0.32 s; a re-run afterwards gave 236 lip frames drawn and none late for the sentence, and the movie's sound starting 0.355 s in.
+
+### With a real agent
+
+Launched with the environment variable `STORK_DEMO_MODE=agent` (or the argument `-agent`), the app connects to Google's Gemini Live API with a single-use token from Stork's backend, asks two things in text, and feeds the spoken replies to `appendAudio` as they arrive. The first reply is played to its end and recorded (`agent.mp4`); the second, sent after the first has finished, is interrupted with `stop()` 1.5 s after it starts.
+
+```sh
+xcrun devicectl device process launch --device <device id> --console -e '{"STORK_DEMO_MODE":"agent"}' ai.stork.livedemo
+```
+
+Measured on 2026-12-02 on the same iPhone 15 Pro Max (model `gemini-4-live`, 24 kHz audio; connecting and setting up took 1.5 s):
+
+| | reply 1 (played to the end) | reply 2 (interrupted) |
+|---|---|---|
+| sound received | 10.54 s in 38 pieces, over 9.4 s | 2.89 s in 18 pieces before the stop |
+| prompt sent to first piece | 0.61 s | 0.62 s |
+| first piece to first lip frame on screen | 0.33 s | 0.31 s |
+| lip frames | 276 drawn, 3 late | 39 drawn, 0 late |
+| frames | 313 drawn, 0 skipped, 24.9 a second | 74 drawn, 0 skipped, 25.0 a second |
+| silence put into the reply | none | none |
+| `stop()` | | 1.50 s after her voice began: 1.39 s of queued sound dropped, no lip frame after it, 3 later pieces ignored |
+| memory (phys_footprint) | 214 MB (while recording the movie) | 187 MB |
+
+Thermal state at the end: nominal. The movie has 313 pictures over 12.6 s with the reply's sound starting 1.06 s in.
 
 ## Tests
 
@@ -165,5 +218,5 @@ The tests read face `a` from `$STORKLIVE_AVATARS`, or from a `stork-live-avatars
 - The static per-Gaussian data and the per-frame triangle data are Metal buffers, not RGBA32F textures (same 32-bit floats).
 - The draw order is read from a buffer by instance number, not from an instanced vertex attribute.
 - Metal's first framebuffer row is the top one, so the fragment shader uses `position.y` where the GLSL has `uSize - gl_FragCoord.y`.
-- Speaking: a sound file is handed to the lip model all at once (followed by the same stretch of silence the web client's audio graph would add), not in real time; the model is far ahead of the voice, so frames are never late for a file. The moment the first sample is heard includes the audio output's latency, which the web client does not account for.
+- Speaking: sound is queued in an AVAudioPlayerNode and the lip model is given it the moment it arrives, so for a file or a burst the model is far ahead of the voice. The web client pulls sound through a live audio graph in real time; where that graph would deliver silence (after the end of a reply, or when a stream stalls), this client gives the model silence itself. The moment a sample is heard includes the audio output's latency, which the web client does not account for.
 - Shaders are compiled from a string in `Sources/StorkLive/Shaders.swift` when the renderer starts, so `swift build` needs no Metal build step.

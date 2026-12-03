@@ -6,6 +6,7 @@
 //   stats.json  frame counts and times while idling, while speaking (first sentence, nothing recorded) and while recording;
 //               lip frames drawn and late, lip-model time per second of speech, memory, thermal state, device
 //   error.txt   instead, if something failed
+// Launched with the argument -agent (or the environment variable STORK_DEMO_MODE=agent) it runs AgentDemo instead: a real voice agent speaks through her (stats.json, agent.mp4).
 import SwiftUI
 import AVFoundation
 import StorkLive
@@ -43,7 +44,7 @@ final class DemoModel: ObservableObject {
 
     func attach(_ v: StorkLiveView) {
         view = v
-        for f in ["stats.json", "frame.png", "speak.mp4", "error.txt", "launch.txt"] { try? FileManager.default.removeItem(at: docs.appendingPathComponent(f)) }
+        for f in ["stats.json", "frame.png", "speak.mp4", "agent.mp4", "error.txt", "launch.txt"] { try? FileManager.default.removeItem(at: docs.appendingPathComponent(f)) }
         let state = UIApplication.shared.applicationState.rawValue
         try? "launched \(ISO8601DateFormatter().string(from: launched)); view attached; application state \(state) (0 active, 1 inactive, 2 background)\n".write(to: docs.appendingPathComponent("launch.txt"), atomically: true, encoding: .utf8)
         print("demo: view attached, application state \(state), loading \(AvatarLoader.address(DemoModel.avatar))")
@@ -59,11 +60,20 @@ final class DemoModel: ObservableObject {
                     print("demo: \(self.phase): \(s.framesDrawn) frames, \(String(format: "%.2f", s.fps)) fps, lips \(s.lipFramesDrawn)/\(s.lipFramesLate) late, state \(UIApplication.shared.applicationState.rawValue)")
                 }
             }
-            Task { @MainActor in await self.run(v, secondsToFirstFrame: seconds) }
+            Task { @MainActor in
+                if ProcessInfo.processInfo.arguments.contains("-agent") || ProcessInfo.processInfo.environment["STORK_DEMO_MODE"] == "agent" {
+                    print("demo: agent mode")
+                    await self.pause(2)
+                    do { try await AgentDemo.run(v, docs: self.docs) { self.phase = $0 } } catch { self.fail("\(error)") }
+                } else { await self.run(v, secondsToFirstFrame: seconds) }
+            }
         }
     }
 
-    private func fail(_ message: String) {
+    private func fail(_ text: String) {
+        // an error's text can quote the address it failed on; a token must never reach a log or a file
+        let message = text.replacingOccurrences(of: #"access_token=[^\s&"']+"#, with: "access_token=…", options: .regularExpression)
+                          .replacingOccurrences(of: #"auth_tokens(/|%2F)[^\s&"']+"#, with: "auth_tokens/…", options: .regularExpression)
         print("demo: error \(message)"); status = "error: \(message)"
         try? (message + "\n").write(to: docs.appendingPathComponent("error.txt"), atomically: true, encoding: .utf8)
     }
@@ -133,6 +143,19 @@ enum Evidence {
             system = UIDevice.current.systemName + " " + UIDevice.current.systemVersion
             lowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled; memoryAtEndMB = Evidence.footprintMB()
             screenScale = Double(UIScreen.main.scale); maximumFramesPerSecond = UIScreen.main.maximumFramesPerSecond; written = ISO8601DateFormatter().string(from: Date())
+        }
+    }
+
+    struct Device: Codable {
+        var model = "", system = "", thermalState = "", lowPowerMode = false, memoryMB = 0.0, written = ""
+        @MainActor static func now() -> Device {
+            var d = Device()
+            switch ProcessInfo.processInfo.thermalState { case .nominal: d.thermalState = "nominal"; case .fair: d.thermalState = "fair"; case .serious: d.thermalState = "serious"; case .critical: d.thermalState = "critical"; @unknown default: d.thermalState = "unknown" }
+            var u = utsname(); uname(&u)
+            d.model = withUnsafeBytes(of: &u.machine) { String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self) }
+            d.system = UIDevice.current.systemName + " " + UIDevice.current.systemVersion
+            d.lowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled; d.memoryMB = Evidence.footprintMB(); d.written = ISO8601DateFormatter().string(from: Date())
+            return d
         }
     }
 
