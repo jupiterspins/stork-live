@@ -14,21 +14,21 @@ import kotlin.math.sqrt
 import kotlin.math.tanh
 
 /** Mouth controls for a run of consecutive video frames: frame `firstFrame + i` is `controls[i * 16 until i * 16 + 16]`. */
-class LipFrames(val firstFrame: Int, val controls: FloatArray) {
-    val count: Int get() = controls.size / LipModel.KM
+public class LipFrames(public val firstFrame: Int, public val controls: FloatArray) {
+    public val count: Int get() = controls.size / LipModel.KM
 }
 
 /** The network itself. [push] returns every video frame that became computable. Feed it 16 kHz mono floats in pieces of any size. */
-class LipModel(weights: AvatarPack) {
-    companion object {
-        const val SAMPLE_RATE = 16000
-        const val KM = 16
+public class LipModel(weights: AvatarPack) {
+    public companion object {
+        public const val SAMPLE_RATE: Int = 16000
+        public const val KM: Int = 16
         private const val NFFT = 512; private const val WIN = 400; private const val HOP = 160; private const val NMEL = 80
         private const val C1 = 128; private const val C2 = 192
     }
 
     /** frames of look-ahead: network row f is video frame f - lookAhead */
-    val lookAhead: Int
+    public val lookAhead: Int
     private val h: Int
     private val mmu = weights.floats("mmu"); private val msd = weights.floats("msd")
     private val ymu = weights.floats("ymu"); private val ysd = weights.floats("ysd"); private val gain = weights.floats("gain")
@@ -61,7 +61,7 @@ class LipModel(weights: AvatarPack) {
         gi = FloatArray(3 * h); gh = FloatArray(3 * h); h1 = FloatArray(h); h2 = FloatArray(h)
     }
 
-    fun reset() {
+    public fun reset() {
         buf = FloatArray(0); base = 0
         mel.clear(); melBase = 0; nMel = 0
         c1.clear(); c1Base = 0; nC1 = 0; nOut = 0
@@ -124,7 +124,7 @@ class LipModel(weights: AvatarPack) {
     }
 
     /** The next piece of 16 kHz speech. Returns the frames that became computable (possibly none), in order. */
-    fun push(pcm: FloatArray, offset: Int = 0, length: Int = pcm.size - offset): List<Pair<Int, FloatArray>> {
+    public fun push(pcm: FloatArray, offset: Int = 0, length: Int = pcm.size - offset): List<Pair<Int, FloatArray>> {
         val nb = FloatArray(buf.size + length); System.arraycopy(buf, 0, nb, 0, buf.size); System.arraycopy(pcm, offset, nb, buf.size, length); buf = nb
         val res = ArrayList<Pair<Int, FloatArray>>()
         while (nMel * HOP + WIN <= base + buf.size) { mel.addLast(melFrame(nMel * HOP - base)); nMel++ }   // mel frame t = samples [160 t, 160 t + 400)
@@ -143,18 +143,18 @@ class LipModel(weights: AvatarPack) {
 }
 
 /** The lip model as the client uses it: with the silence gate (speech within 2 frames back / 3 ahead opens it at once), so the mouth rests when nobody speaks. */
-class LocalMotion(weights: AvatarPack, rest: FloatArray?) {
-    val net = LipModel(weights)
+public class LocalMotion(weights: AvatarPack, rest: FloatArray?) {
+    internal val net = LipModel(weights)
     private val rest: FloatArray? = rest?.clone()
     /** Seconds the sound must be held back so that the lips are ready when it is heard: the look-ahead plus working time. */
-    val delay: Double = (net.lookAhead * 40 + 75 + 60) / 1000.0
+    public val delay: Double = (net.lookAhead * 40 + 75 + 60) / 1000.0
     private var rms = DoubleArray(256); private var nRms = 0
     private var acc = FloatArray(0); private var gate = 0.0
 
     /** Start of a new stream. */
-    fun open() { net.reset(); nRms = 0; acc = FloatArray(0); gate = 0.0 }
+    public fun open() { net.reset(); nRms = 0; acc = FloatArray(0); gate = 0.0 }
 
-    fun push(pcm: FloatArray, offset: Int = 0, length: Int = pcm.size - offset): LipFrames? {
+    public fun push(pcm: FloatArray, offset: Int = 0, length: Int = pcm.size - offset): LipFrames? {
         // loudness per 40 ms frame, for the silence gate
         val a = FloatArray(acc.size + length); System.arraycopy(acc, 0, a, 0, acc.size); System.arraycopy(pcm, offset, a, acc.size, length)
         var o = 0

@@ -10,9 +10,9 @@ import java.net.URL
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-class AvatarPackException(message: String) : Exception(message)
+public class AvatarPackException(message: String) : Exception(message)
 
-class AvatarPack(manifestJson: String, blob: ByteArray) {
+public class AvatarPack(manifestJson: String, blob: ByteArray) {
     private class Entry(
         val dtype: String, val shape: IntArray, val offset: Int,
         val q16lo: DoubleArray?, val q16scale: DoubleArray?, val bary2: Boolean, val asInt32: Boolean, val attrs: IntArray?,
@@ -22,10 +22,10 @@ class AvatarPack(manifestJson: String, blob: ByteArray) {
     private val buf: ByteBuffer = ByteBuffer.wrap(blob).order(ByteOrder.LITTLE_ENDIAN)
 
     /** Size of the .bin blob in bytes. */
-    val byteCount: Int = blob.size
+    public val byteCount: Int = blob.size
 
     /** The file's `__format` entry (name, version, ...), or null for files written before it existed. */
-    val format: Map<String, Any?>?
+    public val format: Map<String, Any?>?
 
     init {
         val man = try { Json.parse(manifestJson) as? Map<*, *> } catch (e: IllegalArgumentException) { throw AvatarPackException("the index is not readable JSON: ${e.message}") }
@@ -51,12 +51,12 @@ class AvatarPack(manifestJson: String, blob: ByteArray) {
         }
     }
 
-    val keys: Set<String> get() = entries.keys
-    fun has(key: String): Boolean = entries.containsKey(key)
+    public val keys: Set<String> get() = entries.keys
+    public fun has(key: String): Boolean = entries.containsKey(key)
     private fun entry(key: String): Entry = entries[key] ?: throw AvatarPackException("the file has no entry '$key'")
 
     /** The shape of the unpacked array (what `__shape` holds in the web client). */
-    fun shape(key: String): IntArray {
+    public fun shape(key: String): IntArray {
         val e = entry(key)
         return when {
             e.q16lo != null -> e.shape
@@ -67,7 +67,7 @@ class AvatarPack(manifestJson: String, blob: ByteArray) {
     }
 
     /** An entry as 32-bit floats: plain float32, `q16` (16-bit numbers with a per-column range) or `bary2` (two barycentric weights stored, the third is what is left). */
-    fun floats(key: String): FloatArray {
+    public fun floats(key: String): FloatArray {
         val e = entry(key); val n = e.count
         if (e.q16lo != null) {
             val lo = e.q16lo; val sc = e.q16scale!!; val cols = n / e.shape[0].coerceAtLeast(1); val f = FloatArray(n)
@@ -87,7 +87,7 @@ class AvatarPack(manifestJson: String, blob: ByteArray) {
     }
 
     /** An entry as 32-bit integers: int32, or uint16 (with or without `as: int32`). */
-    fun ints(key: String): IntArray {
+    public fun ints(key: String): IntArray {
         val e = entry(key); val n = e.count
         return when (e.dtype) {
             "int32" -> IntArray(n).also { (buf.duplicate().order(ByteOrder.LITTLE_ENDIAN).position(e.offset) as ByteBuffer).asIntBuffer().get(it) }
@@ -99,7 +99,7 @@ class AvatarPack(manifestJson: String, blob: ByteArray) {
     }
 
     /** An int8 or uint8 entry as bytes. With `attrs` (offsets stored for some attributes only) the result is the full 14 the renderer indexes, zeros elsewhere. */
-    fun bytes(key: String): ByteArray {
+    public fun bytes(key: String): ByteArray {
         val e = entry(key)
         val raw = rawBytes(key)
         val attrs = e.attrs ?: return raw
@@ -109,7 +109,7 @@ class AvatarPack(manifestJson: String, blob: ByteArray) {
     }
 
     /** An int8 or uint8 entry exactly as stored (for `attrs` entries: only the stored columns; see [attrs]). */
-    fun rawBytes(key: String): ByteArray {
+    internal fun rawBytes(key: String): ByteArray {
         val e = entry(key)
         if (e.dtype != "int8" && e.dtype != "uint8") throw AvatarPackException("entry $key is ${e.dtype}, not bytes")
         if (e.attrs != null && (e.shape.size != 3 || e.attrs.size != e.shape[2] || e.attrs.any { it !in 0..13 })) throw AvatarPackException("entry $key has a bad attrs list")
@@ -118,10 +118,10 @@ class AvatarPack(manifestJson: String, blob: ByteArray) {
     }
 
     /** Which of the 14 attribute slots the stored columns of an `attrs` entry are, or null for an entry stored in full. */
-    fun attrs(key: String): IntArray? = entry(key).attrs?.clone()
+    internal fun attrs(key: String): IntArray? = entry(key).attrs?.clone()
 
     /** The shape as stored in the file. */
-    fun storedShape(key: String): IntArray = entry(key).shape.clone()
+    internal fun storedShape(key: String): IntArray = entry(key).shape.clone()
 
     private fun raw16(e: Entry, n: Int, key: String): IntArray {
         if (e.dtype != "uint16") throw AvatarPackException("entry $key is ${e.dtype}, expected uint16")
@@ -129,25 +129,25 @@ class AvatarPack(manifestJson: String, blob: ByteArray) {
         return IntArray(n) { sb.get(it).toInt() and 0xffff }
     }
 
-    companion object {
-        const val FORMAT_VERSION = 1
+    public companion object {
+        public const val FORMAT_VERSION: Int = 1
         /** Stork's free library: the npm package stork-live-avatars, served by jsDelivr. */
-        const val LIBRARY = "https://cdn.jsdelivr.net/npm/stork-live-avatars@1/"
+        public const val LIBRARY: String = "https://cdn.jsdelivr.net/npm/stork-live-avatars@1/"
         private val WIDTH = mapOf("float32" to 4, "int32" to 4, "int8" to 1, "uint8" to 1, "uint16" to 2)
 
         /** Reads `<base>.json` and `<base>.bin` from disk. */
-        fun fromFiles(base: String): AvatarPack = AvatarPack(File("$base.json").readText(), File("$base.bin").readBytes())
+        public fun fromFiles(base: String): AvatarPack = AvatarPack(File("$base.json").readText(), File("$base.bin").readBytes())
 
-        fun fromStreams(manifest: InputStream, blob: InputStream): AvatarPack = AvatarPack(manifest.readBytes().toString(Charsets.UTF_8), blob.readBytes())
+        public fun fromStreams(manifest: InputStream, blob: InputStream): AvatarPack = AvatarPack(manifest.readBytes().toString(Charsets.UTF_8), blob.readBytes())
 
         /** Where an avatar name leads: a bare name ('a', 'b', ...) is a face from Stork's free library; anything with a slash or colon is an address or path of your own (without extension). */
-        fun address(avatar: String): String = if (avatar.contains('/') || avatar.contains(':')) avatar else LIBRARY + avatar
+        public fun address(avatar: String): String = if (avatar.contains('/') || avatar.contains(':')) avatar else LIBRARY + avatar
 
         /**
          * Downloads (or reads) an avatar. Blocks: call it off the main thread.
          * With [cacheDir], a downloaded file is kept there and read from there the next time.
          */
-        fun fetch(avatar: String, cacheDir: File? = null): AvatarPack {
+        public fun fetch(avatar: String, cacheDir: File? = null): AvatarPack {
             val base = address(avatar)
             if (!base.startsWith("http://") && !base.startsWith("https://")) return fromFiles(base.removePrefix("file://"))
             val name = base.replace(Regex("[^A-Za-z0-9._-]"), "_")

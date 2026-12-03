@@ -9,6 +9,19 @@ A native port of the [Stork Live](https://www.stork.ai/live) avatar renderer: th
 ## Use it
 
 ```kotlin
+dependencies {
+    implementation("ai.stork:storklive:0.1.0")      // Maven Central
+}
+```
+
+The library's own manifest brings two things into your app, so there is nothing to add by hand:
+
+- `android.permission.INTERNET`, to download avatars;
+- `<uses-feature android:glEsVersion="0x00030000" android:required="true" />`: the avatar needs OpenGL ES 3.0, and with this line Google Play does not offer your app to the few devices without it. If the avatar is an optional part of your app, override it in your own manifest with `<uses-feature android:glEsVersion="0x00030000" android:required="false" tools:replace="android:required" />` and handle `onError`.
+
+Its only dependency is the Kotlin standard library. It needs no ProGuard/R8 rules. minSdk 26.
+
+```kotlin
 import ai.stork.live.StorkLiveView
 
 val face = StorkLiveView(context)
@@ -56,7 +69,7 @@ The app needs the `INTERNET` permission to download avatars (the library's manif
 - No audio focus handling, no reaction to a headset being unplugged.
 - The avatar's whole file (13.7 MB) stays in memory while the view lives, so that the textures can be rebuilt after the graphics context is lost.
 - The mark's bird is drawn by `android.graphics` where the web uses a 2D canvas: same place, size, angle and timing, but its outline is smoothed slightly differently (see the numbers). The bird's drop shadow while flying is built by hand (a blurred copy of its alpha).
-- No Maven artifact; use it as a Gradle module.
+- Published to Maven Central only once the first release has been made (see "Publishing"); until then use it as a Gradle module.
 
 ## Build
 
@@ -72,6 +85,20 @@ adb shell am start -n ai.stork.livedemo/.MainActivity
 ```
 
 To use the library from another project, include the `storklive` folder as a module (`include(":storklive")`, `project(":storklive").projectDir = file("…/sdk/android/storklive")`) and depend on `project(":storklive")`.
+
+## The public interface
+
+The module is compiled in Kotlin's explicit-API mode. Public: `StorkLiveView` and `StorkLiveStats`; `AvatarPack` (and `AvatarPackException`) for loading an avatar yourself; `AvatarRenderer` with `OffscreenGl` for drawing pictures without a view; `LipModel`, `LocalMotion` and `LipFrames` for the mouth controls alone; `readWav`. Everything else (`AvatarRig`, `DrawOrder`, `IdleDriver`, `Resampler`, the shaders, the mark, the audio session) is `internal`.
+
+## Publishing
+
+`ai.stork:storklive` goes to Maven Central through the Central Portal with the [`com.vanniktech.maven.publish`](https://github.com/vanniktech/gradle-maven-publish-plugin) Gradle plugin (build-time only). What is published: the release AAR, a sources jar, an empty javadoc jar (Central requires the file; the KDoc is in the sources), the POM and Gradle's module file, each with a signature.
+
+```sh
+./gradlew :storklive:publishToMavenLocal                  # into ~/.m2, unsigned, no credentials needed
+```
+
+A release is made by `.github/workflows/publish-android.yml` (run it by hand, or push a tag `android-v<version>`): unit tests, then `./gradlew :storklive:publishAndReleaseToMavenCentral`, which uploads, waits for Central's validation and releases automatically. The version is the third argument of `coordinates(...)` in `storklive/build.gradle.kts`; a version can be released once and never changed. Credentials and the signing key come only from Gradle properties (`mavenCentralUsername`, `mavenCentralPassword`, `signingInMemoryKey`, `signingInMemoryKeyPassword`; in CI the environment variables `ORG_GRADLE_PROJECT_…`), never from a file in the repository; nothing is signed when `signingInMemoryKey` is not set.
 
 ## Checking it against the web renderer
 

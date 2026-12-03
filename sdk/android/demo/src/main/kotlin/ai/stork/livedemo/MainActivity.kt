@@ -184,8 +184,6 @@ class MainActivity : Activity() {
                     for (i in ms.indices) { val t = System.nanoTime(); r.frame(bs, pose); r.finish(); ms[i] = (System.nanoTime() - t) / 1e6 }
                     android.opengl.GLES30.glDisable(android.opengl.GLES30.GL_RASTERIZER_DISCARD)
                     val v = ms.copyOfRange(10, 60); v.sort(); done.put("benchNoRasterMsMedian", v[25])
-                    for (i in ms.indices) { val t = System.nanoTime(); r.rig.update(bs, pose); ms[i] = (System.nanoTime() - t) / 1e6 }
-                    val c = ms.copyOfRange(10, 60); c.sort(); done.put("benchRigMsMedian", c[25])
                 }
                 r.release()
             }

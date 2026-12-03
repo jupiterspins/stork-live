@@ -26,40 +26,40 @@ import kotlin.math.floor
 import kotlin.math.min
 
 /** What the view has measured since it started or since [StorkLiveView.resetStats]. Times are milliseconds per drawn frame. */
-data class StorkLiveStats(
-    val seconds: Double,
-    val framesDrawn: Int, val framesSkipped: Int, val fps: Double,
+public data class StorkLiveStats(
+    public val seconds: Double,
+    public val framesDrawn: Int, val framesSkipped: Int, val fps: Double,
     /** processor time on the drawing thread per frame (controls, mesh, uploads, issuing the draw calls) */
-    val cpuMsMean: Double, val cpuMsP95: Double,
+    public val cpuMsMean: Double, val cpuMsP95: Double,
     /** graphics-chip time per frame (the three passes), when the chip can report it; otherwise NaN */
-    val gpuMsMean: Double, val gpuMsP95: Double,
+    public val gpuMsMean: Double, val gpuMsP95: Double,
     /** processor + graphics chip */
-    val frameMsMean: Double, val frameMsP95: Double,
+    public val frameMsMean: Double, val frameMsP95: Double,
     /** the background sort: milliseconds per order, and how many frames old an order is when it is used (1 = made from the frame before) */
-    val sortMsMean: Double, val orderAgeFrames: Double,
-    val lipFramesDrawn: Int, val lipFramesLate: Int,
+    public val sortMsMean: Double, val orderAgeFrames: Double,
+    public val lipFramesDrawn: Int, val lipFramesLate: Int,
     /** milliseconds of lip-model work per second of speech */
-    val lipModelMsPerSecond: Double,
-    val gpu: String, val gpuTiming: String,
+    public val lipModelMsPerSecond: Double,
+    public val gpu: String, val gpuTiming: String,
 )
 
-class StorkLiveView @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null) : GLSurfaceView(context, attrs), GLSurfaceView.Renderer, Choreographer.FrameCallback {
+public class StorkLiveView @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null) : GLSurfaceView(context, attrs), GLSurfaceView.Renderer, Choreographer.FrameCallback {
     /** Called on the main thread when the avatar is loaded and about to be drawn. */
-    var onReady: (() -> Unit)? = null
+    public var onReady: (() -> Unit)? = null
     /** Called on the main thread when loading or drawing failed. */
-    var onError: ((Throwable) -> Unit)? = null
+    public var onError: ((Throwable) -> Unit)? = null
     /** Called on the main thread when a spoken file has ended, or after stop(). */
-    var onSpeechEnded: (() -> Unit)? = null
+    public var onSpeechEnded: (() -> Unit)? = null
     /** Loudness of the voice, 0 to 1 (applies from the next speak or appendAudio that starts a stream). */
-    @Volatile var volume: Float = 1f
+    @Volatile public var volume: Float = 1f
     /** Seconds the sound is held back so the lips are ready; null = the lip model's own rule (0.215 s). */
-    @Volatile var delay: Double? = null
+    @Volatile public var delay: Double? = null
 
     /**
      * Draw each Gaussian in a quad that only covers the pixels it can colour (see AvatarRenderer). The picture is the same and the graphics chip
      * has much less to do; off by default so that the shaders are exactly the web client's. Set it before load().
      */
-    @Volatile var tightQuads: Boolean = true
+    @Volatile public var tightQuads: Boolean = true
 
     private val main = Handler(Looper.getMainLooper())
     private val lips: ExecutorService = Executors.newSingleThreadExecutor { r -> Thread(r, "stork-live-lips").apply { isDaemon = true } }
@@ -107,7 +107,7 @@ class StorkLiveView @JvmOverloads constructor(context: Context, attrs: Attribute
     }
 
     /** Loads an avatar and starts drawing it. A bare name is a face from Stork's free library; anything with a slash is an address or a path of your own, without extension. */
-    fun load(avatar: String) {
+    public fun load(avatar: String) {
         if (loading) return; loading = true
         val cache = java.io.File(context.cacheDir, "stork-live")
         Thread({
@@ -116,7 +116,7 @@ class StorkLiveView @JvmOverloads constructor(context: Context, attrs: Attribute
     }
 
     /** Starts drawing an avatar that is already in memory. */
-    fun load(avatar: AvatarPack) {
+    public fun load(avatar: AvatarPack) {
         try {
             val assets = context.assets
             val idleP = idlePack ?: assets.open("storklive/idle.json").use { j -> assets.open("storklive/idle.bin").use { b -> AvatarPack.fromStreams(j, b) } }
@@ -145,31 +145,31 @@ class StorkLiveView @JvmOverloads constructor(context: Context, attrs: Attribute
     // ---- speaking
 
     /** Says a whole piece of speech (mono floats at any sample rate). Whatever she was saying is stopped first. */
-    fun speak(pcm: FloatArray, sampleRate: Int) {
+    public fun speak(pcm: FloatArray, sampleRate: Int) {
         stop()
         val s = newSession() ?: throw IllegalStateException("the avatar is not loaded yet")
         s.append(pcm, sampleRate); s.finish()
     }
 
     /** Live sound, piece by piece as it arrives (mono floats at any sample rate). The first piece starts her speaking; each piece is heard `delay` seconds after you append it. */
-    fun appendAudio(pcm: FloatArray, sampleRate: Int) {
+    public fun appendAudio(pcm: FloatArray, sampleRate: Int) {
         val s = speech?.takeIf { it.isActive } ?: newSession() ?: throw IllegalStateException("the avatar is not loaded yet")
         s.append(pcm, sampleRate)
     }
 
     /** Stops the voice; the mouth eases back to rest. */
-    fun stop() {
+    public fun stop() {
         val s = speech ?: return
         speech = null; closeSession(s)
     }
 
-    val isSpeaking: Boolean get() = speech?.isActive == true
+    public val isSpeaking: Boolean get() = speech?.isActive == true
 
     /**
      * For checking lip sync from outside: the number of the speech frame in the picture drawn last (-1 when the mouth was not driven by speech),
      * followed by that picture's controls (mouth, then eyes). A copy; safe to call from any thread.
      */
-    fun drawnControls(): Pair<Int, FloatArray> = synchronized(statLock) { drawnLipFrame to drawnBs.clone() }
+    public fun drawnControls(): Pair<Int, FloatArray> = synchronized(statLock) { drawnLipFrame to drawnBs.clone() }
 
     private fun newSession(): SpeechSession? {
         val m = motion ?: return null
@@ -200,7 +200,7 @@ class StorkLiveView @JvmOverloads constructor(context: Context, attrs: Attribute
     override fun onPause() { stopTicking(); stop(); super.onPause() }
 
     /** Frees everything. The view cannot be used afterwards. */
-    fun destroy() {
+    public fun destroy() {
         stopTicking(); stop(); lips.shutdownNow()
         queueEvent { renderer?.release(); renderer = null }
     }
@@ -246,7 +246,7 @@ class StorkLiveView @JvmOverloads constructor(context: Context, attrs: Attribute
 
     // ---- statistics
 
-    val stats: StorkLiveStats get() = synchronized(statLock) {
+    public val stats: StorkLiveStats get() = synchronized(statLock) {
         val span = if (sDrawn > 1) (sLast - sFirst) / 1e9 else 0.0
         StorkLiveStats(
             seconds = if (sStart == 0L) 0.0 else (System.nanoTime() - sStart) / 1e9,
@@ -260,7 +260,7 @@ class StorkLiveView @JvmOverloads constructor(context: Context, attrs: Attribute
     private var lagBase = DoubleArray(3)
 
     /** Starts the frame statistics afresh (the lip counters restart with each speak). */
-    fun resetStats() = synchronized(statLock) { sDrawn = 0; sSkipped = 0; sStart = System.nanoTime(); sFirst = 0; sLast = 0; cpu.clear(); gpuT.clear(); both.clear(); pendingCpu.clear(); lagBase = lag0.clone() }
+    public fun resetStats(): Unit = synchronized(statLock) { sDrawn = 0; sSkipped = 0; sStart = System.nanoTime(); sFirst = 0; sLast = 0; cpu.clear(); gpuT.clear(); both.clear(); pendingCpu.clear(); lagBase = lag0.clone() }
 
     // ---- the mark of a free avatar is a link, as on the web
 

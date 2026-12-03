@@ -8,7 +8,7 @@ import android.opengl.EGLContext
 import android.opengl.EGLDisplay
 import android.opengl.EGLSurface
 
-class OffscreenGl {
+public class OffscreenGl {
     private val display: EGLDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
     private val context: EGLContext
     private val surface: EGLSurface
@@ -24,7 +24,7 @@ class OffscreenGl {
         if (!EGL14.eglMakeCurrent(display, surface, surface, context)) throw IllegalStateException("could not make the context current")
     }
 
-    fun release() {
+    public fun release() {
         EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
         EGL14.eglDestroySurface(display, surface); EGL14.eglDestroyContext(display, context)
     }

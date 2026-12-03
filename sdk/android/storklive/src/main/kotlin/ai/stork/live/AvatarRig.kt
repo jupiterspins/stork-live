@@ -15,7 +15,7 @@ import kotlin.math.tanh
 internal fun silu(x: Double): Double = x / (1 + exp(-x))
 
 /** The face mesh and blend weights for one frame. No graphics calls here: it runs (and is tested) on any JVM. */
-class AvatarRig(A: AvatarPack) {
+internal class AvatarRig(A: AvatarPack) {
     val size: Int; val c: Float; val d: Float; val fps: Float; val zdim: Int
     val nf: Int; val nr: Int; val n: Int
     /** blend sets (24), moving Gaussians, mouth controls, eye controls, mesh vertices, triangles */
@@ -126,7 +126,7 @@ class AvatarRig(A: AvatarPack) {
 }
 
 /** The back-to-front draw order: one depth per Gaussian (before offsets, plus the exact depth offset of the moving ones) and a 16-bit counting sort. */
-class DrawOrder(A: AvatarPack) {
+internal class DrawOrder(A: AvatarPack) {
     private val nf: Int; private val nr: Int; private val n: Int; private val d: Double
     private val tid = A.ints("tid"); private val bary = A.floats("bary"); private val fOff = A.floats("f_off")
     private val rPos = A.floats("r_pos"); private val rW = A.floats("r_w"); private val act = A.ints("act")

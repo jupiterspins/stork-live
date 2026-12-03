@@ -22,26 +22,26 @@ import java.util.concurrent.atomic.AtomicReference
  * tightQuads: draw each Gaussian in a quad that only covers the pixels it can colour, instead of the web shader's larger square. Same picture
  * (to within rounding), fewer pixels shaded; off by default so that the shaders are the web client's, unchanged.
  */
-class AvatarRenderer(pack: AvatarPack, private val backgroundSort: Boolean = true, private val exactZ: Boolean = true, val tightQuads: Boolean = true) {
+public class AvatarRenderer(pack: AvatarPack, private val backgroundSort: Boolean = true, private val exactZ: Boolean = true, public val tightQuads: Boolean = true) {
     /** the processor's per-frame work */
-    val rig = AvatarRig(pack)
+    internal val rig = AvatarRig(pack)
     private val orderer = DrawOrder(pack)
     /** side of the square picture in pixels (512) */
-    val size = rig.size
+    public val size: Int = rig.size
     /** GL_RENDERER of the context */
-    val gpu: String = GLES30.glGetString(GLES30.GL_RENDERER) ?: "unknown"
-    val glVersion: String = GLES30.glGetString(GLES30.GL_VERSION) ?: "unknown"
+    public val gpu: String = GLES30.glGetString(GLES30.GL_RENDERER) ?: "unknown"
+    public val glVersion: String = GLES30.glGetString(GLES30.GL_VERSION) ?: "unknown"
     /** true if the avatar file carries the mark (every free library face); it is then always drawn */
-    val hasMark: Boolean get() = wm != null
+    public val hasMark: Boolean get() = wm != null
     /** the mark's lockup in picture pixels from the top left [left, top, width, height], or null: that part of the picture is a link */
-    val markLink: FloatArray? get() = wm?.linkRect?.let { floatArrayOf(it.left, it.top, it.width(), it.height()) }
+    public val markLink: FloatArray? get() = wm?.linkRect?.let { floatArrayOf(it.left, it.top, it.width(), it.height()) }
     /** how the graphics chip's time is measured: "timer-query", or "none" */
-    val gpuTiming: String
+    public val gpuTiming: String
 
     /** Counters of the background sort: orders applied, their age in frames summed (1 = made from the frame before), sort milliseconds summed. */
-    val lag = DoubleArray(3)
+    internal val lag = DoubleArray(3)
     /** Milliseconds the graphics chip spent on a frame's three passes, reported a frame or two later (only with gpuTiming == "timer-query"). */
-    var onGpuTime: ((Double) -> Unit)? = null
+    internal var onGpuTime: ((Double) -> Unit)? = null
 
     private val n = rig.n; private val oH: Int; private val sH: Int
     private val tStat: Int; private val tB: Int; private val tOff: Int; private val tTri: Int; private val tImg: Int; private val tOut: Int; private var tWm = 0
@@ -172,7 +172,7 @@ class AvatarRenderer(pack: AvatarPack, private val backgroundSort: Boolean = tru
      * markTime: for comparisons only, the mark's clock in seconds since it appeared (default: the real clock). It cannot switch the mark off.
      * Returns the milliseconds the processor spent here.
      */
-    fun frame(bs: FloatArray, pose: FloatArray, markTime: Double? = null): Double {
+    public fun frame(bs: FloatArray, pose: FloatArray, markTime: Double? = null): Double {
         check(!released) { "renderer was released" }
         val t0 = System.nanoTime()
         rig.update(bs, pose, exactZ)
@@ -235,7 +235,7 @@ class AvatarRenderer(pack: AvatarPack, private val backgroundSort: Boolean = tru
     }
 
     /** Draws the finished picture into the rectangle (x, y, w, h; y up from the bottom) of the framebuffer that is bound now (the view's, usually). */
-    fun present(x: Int, y: Int, w: Int, h: Int) {
+    public fun present(x: Int, y: Int, w: Int, h: Int) {
         GLES30.glDisable(GLES30.GL_BLEND); GLES30.glDisable(GLES30.GL_DEPTH_TEST); GLES30.glDisable(GLES30.GL_SCISSOR_TEST); GLES30.glViewport(x, y, w, h)
         GLES30.glUseProgram(pPresent.p); GLES30.glBindVertexArray(vaoNone)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0); GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tOut); GLES30.glUniform1i(pPresent.u("uImg"), 0)
@@ -244,10 +244,10 @@ class AvatarRenderer(pack: AvatarPack, private val backgroundSort: Boolean = tru
     }
 
     /** Waits until the graphics chip has finished everything asked of it (for measuring only). */
-    fun finish() { GLES30.glFinish() }
+    public fun finish() { GLES30.glFinish() }
 
     /** The finished picture as size x size RGBA bytes, top row first. Slow (it waits for the graphics chip): for tests and snapshots. */
-    fun readRGBA(): ByteArray {
+    public fun readRGBA(): ByteArray {
         val s = size; val px = ByteArray(s * s * 4)
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fOut); GLES30.glReadBuffer(GLES30.GL_COLOR_ATTACHMENT0)
         GLES30.glReadPixels(0, 0, s, s, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, ByteBuffer.wrap(px)); GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
@@ -256,7 +256,7 @@ class AvatarRenderer(pack: AvatarPack, private val backgroundSort: Boolean = tru
     }
 
     /** Frees the graphics objects (call on the context's thread) and stops the sorting thread. */
-    fun release() {
+    public fun release() {
         if (released) return; released = true
         sorter?.shutdownNow()
         val tex = intArrayOf(tStat, tB, tOff, tTri, tImg, tOut, tWm); GLES30.glDeleteTextures(tex.size, tex, 0)
@@ -267,7 +267,7 @@ class AvatarRenderer(pack: AvatarPack, private val backgroundSort: Boolean = tru
     }
 
     /** Stops the sorting thread without touching OpenGL (when the context is already gone). */
-    fun abandon() { released = true; sorter?.shutdownNow() }
+    internal fun abandon() { released = true; sorter?.shutdownNow() }
 
     private companion object { const val GL_TIME_ELAPSED_EXT = 0x88BF }
 }

@@ -11,4 +11,6 @@ buildscript {
 plugins {
     id("com.android.application") version "9.2.1" apply false
     id("com.android.library") version "9.2.1" apply false
+    // build-time only: publishes :storklive to Maven Central (the Central Portal). It adds nothing to the library itself.
+    id("com.vanniktech.maven.publish") version "0.37.0" apply false
 }

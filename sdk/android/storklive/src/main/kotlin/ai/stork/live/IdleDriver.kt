@@ -6,7 +6,7 @@ import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 
-class IdleDriver(avatar: AvatarPack, idle: AvatarPack, mouthControls: Int = 16, private val random: () -> Double = { Math.random() }) {
+internal class IdleDriver(avatar: AvatarPack, idle: AvatarPack, mouthControls: Int = 16, private val random: () -> Double = { Math.random() }) {
     companion object { const val FPS = 25.0 }
 
     val km = mouthControls
@@ -33,7 +33,7 @@ class IdleDriver(avatar: AvatarPack, idle: AvatarPack, mouthControls: Int = 16, 
         if (rest.size < km || eyeClosed.size < ke || nHead <= 0 || head.size < nHead * 7) throw AvatarPackException("idle assets do not fit this avatar")
         if (avatar.has("rt_W")) {
             rtW = avatar.floats("rt_W"); rtPm = avatar.floats("rt_pred_mean"); rtGain = avatar.floats("rt_gain"); rtMean = avatar.floats("rt_mean")
-            if (rtW.size < km * km + km || rtPm!!.size < km || rtGain!!.size < km || rtMean!!.size < km) throw AvatarPackException("translation table is too small")
+            if (rtW.size < km * km + km || rtPm.size < km || rtGain.size < km || rtMean.size < km) throw AvatarPackException("translation table is too small")
         } else { rtW = null; rtPm = null; rtGain = null; rtMean = null }
         lastMouth = rest.copyOf(km); bs = FloatArray(km + ke)
         headI = floor(random() * (nHead - 600)).toInt(); if (headI < 0 || headI >= nHead) headI = 0
