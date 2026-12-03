@@ -3,9 +3,15 @@
 [Stork Live](https://www.stork.ai/live) for React Native and Expo: a talking avatar for voice agents with no API key and no per-minute charge.
 
 ```sh
-npx expo install react-native-webview
 npm install stork-live-react-native
 ```
+
+In a native build (a bare React Native app, or an Expo development build) the avatar is drawn by the native iOS and Android SDKs. In Expo Go, where native code cannot be added, it is drawn by the web client in a web view; for that, also run `npx expo install react-native-webview`. The component and its calls are the same either way.
+
+Native build requirements:
+
+- **iOS:** React Native 0.75 or newer, and `platform :ios, '16.0'` in your Podfile (React Native's default is lower). Then `pod install`. The Swift package is fetched by CocoaPods; a warning about static linking is expected.
+- **Android:** `minSdkVersion` 26 (React Native's template has 24), and a device with OpenGL ES 3.0. The library comes from Maven Central.
 
 ```jsx
 import { useRef } from 'react'
@@ -46,15 +52,26 @@ The avatar plays the sound itself, in step with the lips. Do not also play the s
 
 ## How it works, and what that means
 
-This package is a thin wrapper. The avatar is drawn by the Stork Live web client inside a web view, loaded from a CDN on first use (about 8 MB for the face and 3.3 MB for the lip model, then cached by the web view).
-
-- It needs a network connection the first time.
-- It needs WebGL 2 in the system web view, which phones from the last several years have.
-- It is not a native renderer. A native SDK for iOS and Android is planned.
+- **Native build:** `StorkLiveView` from the [iOS (Metal)](../swift) and [Android (OpenGL ES 3)](../android) SDKs, wrapped as a React Native view. It works in the new architecture and the old one. `hasNativeView()` tells you which form you have; `renderer="webview"` or `renderer="native"` forces one.
+- **Expo Go, or `renderer="webview"`:** the Stork Live web client inside `react-native-webview`, loaded from a CDN. It needs WebGL 2 in the system web view.
+- Either way the face (about 8 MB) is downloaded on first use and then cached, so the first load needs a network connection.
+- With the native view, `onSpeaking(false, stats)` also gives `lipFramesDrawn` and `lipFramesLate` for the reply that just ended. A live stream is taken to have ended after about a second without new audio.
+- A call made before `onReady` is not queued: on Android it reports an error.
 
 ## Tested
 
-Run on 2 December 2026 in Expo Go (Expo SDK 58, React Native 0.88, react-native-webview 14) on a Pixel 6 Pro: the face loaded in about 1.6 seconds and spoke an audio file with the lips in step. The live-audio path (`pushAudio`) has been run in a desktop browser only. It has not been run on iOS yet.
+3 December 2026, native view, by events and lip-frame counts (nobody listened by ear):
+
+| | iPhone 15 Pro Max | Pixel 6 Pro |
+|---|---|---|
+| React Native | 0.88.1 new architecture; 0.81.6 old architecture | 0.88.1 new architecture |
+| `speak({ url })`, 9 s file | 236 lip frames, 0 late | 237 lip frames, 0 late (wav and mp3) |
+| `pushAudio`, 32 s live stream | 827 lip frames, 0 late | 796 lip frames, 6 late |
+| `stop()` | event within 20 ms | event within 0.1 s |
+
+Not tested: Expo development builds, release builds with code shrinking on Android, React Native 0.75 to 0.87 other than 0.81, the old architecture on Android, other phones.
+
+2 December 2026, web view form, in Expo Go (Expo SDK 58, React Native 0.88, react-native-webview 14) on a Pixel 6 Pro: the face loaded in about 1.6 seconds and spoke an audio file with the lips in step.
 
 ## Licence
 

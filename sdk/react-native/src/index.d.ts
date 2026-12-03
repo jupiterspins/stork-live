@@ -17,15 +17,22 @@ export interface StorkLiveAvatarProps {
   style?: StyleProp<ViewStyle>
   /** Colour behind the avatar while it loads. */
   background?: string
-  /** Address of the Stork Live web client, if you host it yourself. */
+  /** Which form draws the avatar. Default: the native view when the app was built with it, otherwise the web view. */
+  renderer?: 'native' | 'webview'
+  /** Web view only: address of the Stork Live web client, if you host it yourself. */
   clientUrl?: string
   onReady?: (info: { avatar: string; loadMs: number }) => void
-  onSpeaking?: (speaking: boolean) => void
+  /** The second argument is given by the native view when speech ends: lip frames shown on time and late. */
+  onSpeaking?: (speaking: boolean, stats?: { lipFramesDrawn?: number; lipFramesLate?: number }) => void
   onError?: (error: Error) => void
-  /** Extra props for the underlying WebView. */
+  /** Web view only: extra props for the underlying WebView. */
   webViewProps?: Partial<WebViewProps>
 }
 
 export const StorkLiveAvatar: ForwardRefExoticComponent<StorkLiveAvatarProps & RefAttributes<StorkLiveAvatarHandle>>
+/** True when this app was built with the native view (not in Expo Go). */
+export function hasNativeView(): boolean
+export const StorkLiveNativeAvatar: typeof StorkLiveAvatar
+export const StorkLiveWebAvatar: typeof StorkLiveAvatar
 export default StorkLiveAvatar
 export function bridgeHtml(options?: { avatar?: string; clientUrl?: string; background?: string }): string

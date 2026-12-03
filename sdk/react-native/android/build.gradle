@@ -1,0 +1,30 @@
+// The Android half of stork-live-react-native: a classic view manager ("StorkLiveNativeView") around ai.stork.live.StorkLiveView.
+// React Native's autolinking finds this folder and StorkLivePackage by itself; there is nothing to register by hand.
+def ext = rootProject.ext
+def fromRoot = { String name, fallback -> ext.has(name) ? ext.get(name) : fallback }
+
+apply plugin: 'com.android.library'
+// Android Gradle Plugin 9 compiles Kotlin itself unless the app opts out (React Native's template does, with android.builtInKotlin=false)
+def agpMajor = com.android.Version.ANDROID_GRADLE_PLUGIN_VERSION.tokenize('.')[0].toInteger()
+if (agpMajor < 9 || findProperty('android.builtInKotlin')?.toString() == 'false') apply plugin: 'org.jetbrains.kotlin.android'
+
+android {
+    namespace 'ai.stork.live.reactnative'
+    compileSdkVersion fromRoot('compileSdkVersion', 36)
+
+    defaultConfig {
+        // the native SDK needs Android 8.0 (API 26); an app with a lower minSdkVersion must raise it
+        minSdkVersion Math.max(fromRoot('minSdkVersion', 26) as int, 26)
+        targetSdkVersion fromRoot('targetSdkVersion', 36)
+    }
+}
+
+repositories {
+    google()
+    mavenCentral()
+}
+
+dependencies {
+    implementation 'com.facebook.react:react-android'      // the version comes from the app's React Native
+    implementation 'ai.stork:storklive:0.1.0'
+}

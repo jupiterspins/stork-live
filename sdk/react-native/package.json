@@ -1,7 +1,7 @@
 {
   "name": "stork-live-react-native",
-  "version": "0.1.1",
-  "description": "Stork Live for React Native and Expo: a talking avatar for voice agents with no API key and no per-minute charge.",
+  "version": "0.2.0",
+  "description": "Stork Live for React Native and Expo: a talking avatar for voice agents with no API key and no per-minute charge. Native on iOS and Android, web view in Expo Go.",
   "type": "module",
   "main": "./src/index.js",
   "types": "./src/index.d.ts",
@@ -14,6 +14,10 @@
   },
   "files": [
     "src",
+    "android/build.gradle",
+    "android/src",
+    "ios",
+    "stork-live-react-native.podspec",
     "README.md",
     "LICENSE"
   ],
@@ -38,5 +42,10 @@
     "react": ">=18",
     "react-native": ">=0.72",
     "react-native-webview": ">=13"
+  },
+  "peerDependenciesMeta": {
+    "react-native-webview": {
+      "optional": true
+    }
   }
 }
