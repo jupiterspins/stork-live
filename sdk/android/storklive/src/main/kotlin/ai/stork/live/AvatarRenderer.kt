@@ -9,6 +9,8 @@
 // Every method must be called on the thread that owns the OpenGL context (GLSurfaceView's renderer thread, or OffscreenGl).
 package ai.stork.live
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.opengl.GLES30
 import java.nio.ByteBuffer
 import java.nio.FloatBuffer
@@ -52,6 +54,9 @@ public class AvatarRenderer(pack: AvatarPack, private val backgroundSort: Boolea
     private val wm: Watermark? = Watermark.of(pack, rig.size)
     private val wmT0 = System.nanoTime()
     private val wmRect: FloatArray
+    // the band across the top (Session.kt). With a mark it is drawn on the mark's layer; without one, `overlay` is that layer.
+    private var notice: String? = null
+    private var overlay = false
 
     // the draw order
     private var fc = 0; private var haveOrder = false
@@ -146,19 +151,39 @@ public class AvatarRenderer(pack: AvatarPack, private val backgroundSort: Boolea
         GLES30.glBindVertexArray(0)
         // ---- the mark
         wmRect = floatArrayOf(0f, 0f, size.toFloat(), size.toFloat())
-        if (wm != null) {
-            val t = IntArray(1); GLES30.glGenTextures(1, t, 0); tWm = t[0]; GLES30.glActiveTexture(GLES30.GL_TEXTURE4); GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tWm)
-            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR); GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
-            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE); GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
-            wmDraw(0.0)
-        }
+        if (wm != null) { wmTexture(); wmDraw(0.0) }
         val e = GLES30.glGetError(); if (e != GLES30.GL_NO_ERROR) throw IllegalStateException("OpenGL error 0x${Integer.toHexString(e)} while setting up on $gpu")
+    }
+
+    private fun wmTexture() {
+        if (tWm != 0) return
+        val t = IntArray(1); GLES30.glGenTextures(1, t, 0); tWm = t[0]; GLES30.glActiveTexture(GLES30.GL_TEXTURE4); GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tWm)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR); GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE); GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+    }
+
+    /**
+     * Shows a band across the top of the picture with this line of text, or takes it away (null). A port of `setNotice` in src/gpu.js.
+     * Call it on the context's thread.
+     */
+    internal fun setNotice(text: String?) {
+        if (released || text == notice) return
+        notice = text
+        if (wm != null) { wmDraw((System.nanoTime() - wmT0) / 1e9, force = true); return }      // redraw the mark's layer with the band on it
+        overlay = text != null
+        if (text == null) return
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        NoticeBand.draw(Canvas(bmp), size, text)
+        val px = ByteArray(size * size * 4); bmp.copyPixelsToBuffer(ByteBuffer.wrap(px)); bmp.recycle(); unpremultiply(px)
+        wmTexture(); GLES30.glActiveTexture(GLES30.GL_TEXTURE4); GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tWm)
+        GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA, size, size, 0, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, ByteBuffer.wrap(px))
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
     }
 
     private fun wmDraw(t: Double, force: Boolean = false) {
         val w = wm ?: return; val state = Watermark.state(t)
         if (!force && state != "fly" && state == w.drawnState) return
-        val px = w.draw(t)
+        val px = w.draw(t, notice)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE4); GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tWm)
         GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA, size, size, 0, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, px)
     }
@@ -216,7 +241,8 @@ public class AvatarRenderer(pack: AvatarPack, private val backgroundSort: Boolea
         if (wm != null) { if (markTime != null) wmDraw(markTime, force = true) else wmDraw((System.nanoTime() - wmT0) / 1e9) }
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fOut); GLES30.glDisable(GLES30.GL_BLEND); GLES30.glViewport(0, 0, size, size); GLES30.glUseProgram(pCopy.p); GLES30.glBindVertexArray(vaoNone)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0); GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tImg); GLES30.glUniform1i(pCopy.u("uImg"), 0)
-        GLES30.glActiveTexture(GLES30.GL_TEXTURE4); GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, if (wm != null) tWm else tImg); GLES30.glUniform1i(pCopy.u("uWm"), 4); GLES30.glUniform1f(pCopy.u("uWmOn"), if (wm != null) 1f else 0f)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE4); val layer = wm != null || overlay
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, if (layer) tWm else tImg); GLES30.glUniform1i(pCopy.u("uWm"), 4); GLES30.glUniform1f(pCopy.u("uWmOn"), if (layer) 1f else 0f)
         GLES30.glUniform4fv(pCopy.u("uWmRect"), 1, wmRect, 0)
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
         if (query != 0) { GLES30.glEndQuery(GL_TIME_ELAPSED_EXT); queries.addLast(query) }

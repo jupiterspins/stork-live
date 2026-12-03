@@ -7,7 +7,8 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "ai.stork.livedemo"
+        // -PdemoAppId=ai.stork.livetest installs the same demo under another identifier (the site-key tests: a key is registered for an app identifier)
+        applicationId = providers.gradleProperty("demoAppId").orNull ?: "ai.stork.livedemo"
         minSdk = 26
         targetSdk = 36
         versionCode = 1

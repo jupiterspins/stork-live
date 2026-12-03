@@ -3,7 +3,7 @@
 //
 // Contract with the native side (ios/ and android/ in this package):
 //   view            'StorkLiveNativeView'
-//   props           avatar: string
+//   props           avatar: string, siteKey?: string
 //   events          onStorkReady    { avatar: string, loadMs: number }
 //                   onStorkSpeaking { speaking: boolean, lipFramesDrawn?: number, lipFramesLate?: number }
 //                   onStorkError    { message: string }
@@ -24,7 +24,7 @@ let Native = null
 const nativeView = () => Native || (Native = requireNativeComponent(NATIVE_VIEW))
 
 export const StorkLiveNativeAvatar = forwardRef(function StorkLiveNativeAvatar(
-  { avatar = 'a', style, background = '#000', onReady, onSpeaking, onError },
+  { avatar = 'a', siteKey, style, background = '#000', onReady, onSpeaking, onError },
   ref,
 ) {
   const view = useRef(null)
@@ -44,6 +44,7 @@ export const StorkLiveNativeAvatar = forwardRef(function StorkLiveNativeAvatar(
     createElement(nativeView(), {
       ref: view,
       avatar,
+      siteKey: siteKey || undefined,
       style: { flex: 1 },
       onStorkReady: (e) => onReady && onReady({ avatar: e.nativeEvent.avatar, loadMs: e.nativeEvent.loadMs }),
       onStorkSpeaking: (e) => onSpeaking && onSpeaking(!!e.nativeEvent.speaking, { lipFramesDrawn: e.nativeEvent.lipFramesDrawn, lipFramesLate: e.nativeEvent.lipFramesLate }),

@@ -14,6 +14,8 @@ export interface StorkLiveAvatarHandle {
 export interface StorkLiveAvatarProps {
   /** A library face ('a' to 'h'), or the https address of your own avatar file without its extension. */
   avatar?: string
+  /** Your free site key from https://www.stork.ai/dashboard/live, issued for your app's identifier. A development build needs none; a release build without one shows a small band. */
+  siteKey?: string
   style?: StyleProp<ViewStyle>
   /** Colour behind the avatar while it loads. */
   background?: string
@@ -35,4 +37,4 @@ export function hasNativeView(): boolean
 export const StorkLiveNativeAvatar: typeof StorkLiveAvatar
 export const StorkLiveWebAvatar: typeof StorkLiveAvatar
 export default StorkLiveAvatar
-export function bridgeHtml(options?: { avatar?: string; clientUrl?: string; background?: string }): string
+export function bridgeHtml(options?: { avatar?: string; siteKey?: string; debug?: boolean; clientUrl?: string; background?: string }): string

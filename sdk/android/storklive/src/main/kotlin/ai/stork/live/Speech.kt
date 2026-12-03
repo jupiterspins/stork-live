@@ -44,6 +44,8 @@ internal class SpeechSession(private val motion: LocalMotion, private val lips: 
     var late = 0; private set
     /** the number of the speech frame handed out last (-1: none yet) */
     @Volatile var lastFrame = -1; private set
+    /** true when the last call of [mouth] fell inside the speech (its first sample is about to be heard, or has been): what the usage count goes by */
+    @Volatile var due = false; private set
 
     init {
         val format = AudioFormat.Builder().setSampleRate(RATE).setEncoding(AudioFormat.ENCODING_PCM_FLOAT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build()
@@ -130,8 +132,9 @@ internal class SpeechSession(private val motion: LocalMotion, private val lips: 
 
     /** The speech frame due at `nowNs`, if it has arrived. Counts frames drawn and late as the web client does. */
     fun mouth(nowNs: Long): FloatArray? {
-        if (!active || !started) return null
+        if (!active || !started) { due = false; return null }
         val f = floor(heardSeconds(nowNs) * FPS).toInt() + 1
+        due = f >= 0
         if (f < 0) return null
         synchronized(lock) {
             val m = frames[f]

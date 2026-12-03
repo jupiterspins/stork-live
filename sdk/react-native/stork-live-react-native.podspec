@@ -3,7 +3,7 @@
 require "json"
 
 package = JSON.parse(File.read(File.join(__dir__, "package.json")))
-storklive = "0.1.0"   # the tag of the Swift package this pod is built against
+storklive = "0.2.0"   # the tag of the Swift package this pod is built against
 
 Pod::Spec.new do |s|
   s.name         = "stork-live-react-native"

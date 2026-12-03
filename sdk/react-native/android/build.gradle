@@ -26,5 +26,5 @@ repositories {
 
 dependencies {
     implementation 'com.facebook.react:react-android'      // the version comes from the app's React Native
-    implementation 'ai.stork:storklive:0.1.0'
+    implementation 'ai.stork:storklive:0.2.0'
 }

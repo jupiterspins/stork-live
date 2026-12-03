@@ -5,6 +5,7 @@
 @interface RCT_EXTERN_MODULE(StorkLiveNativeViewManager, RCTViewManager)
 
 RCT_EXPORT_VIEW_PROPERTY(avatar, NSString)
+RCT_EXPORT_VIEW_PROPERTY(siteKey, NSString)
 RCT_EXPORT_VIEW_PROPERTY(onStorkReady, RCTDirectEventBlock)
 RCT_EXPORT_VIEW_PROPERTY(onStorkSpeaking, RCTDirectEventBlock)
 RCT_EXPORT_VIEW_PROPERTY(onStorkError, RCTDirectEventBlock)

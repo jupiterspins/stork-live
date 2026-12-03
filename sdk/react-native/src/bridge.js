@@ -6,9 +6,11 @@
 //               {type:'stop'}                     stop speaking, drop queued audio
 //               {type:'avatar', avatar}           switch face
 // Page -> app:  {type:'ready', avatar, loadMs} | {type:'speaking', value} | {type:'error', message}
-export const CLIENT_VERSION = '0.1'
+export const CLIENT_VERSION = '0.2'
 
-export function bridgeHtml({ avatar = 'a', clientUrl, background = '#000' } = {}) {
+export function bridgeHtml({ avatar = 'a', siteKey, debug = false, clientUrl, background = '#000' } = {}) {
+  // what the page tells Stork about this avatar (the web client's session.js): the app's free site key, and whether this is a development build
+  const count = JSON.stringify({ siteKey: siteKey || undefined, debug: !!debug, client: 'react-native-webview' })
   const client = clientUrl || `https://cdn.jsdelivr.net/npm/stork-live@${CLIENT_VERSION}/src/stork-live.js`
   return `<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
@@ -24,7 +26,7 @@ const audio = () => { if (!ctx) { const AC = window.AudioContext || window.webki
 const mount = (name) => (queue = queue.then(async () => {
   const t0 = performance.now()
   if (live) { live.destroy(); live = null; out = null; const c = document.getElementById('c'), f = c.cloneNode(false); c.replaceWith(f) }
-  live = await StorkLive.mount(document.getElementById('c'), { avatar: name }); if (ctx) live.ctx = ctx
+  live = await StorkLive.mount(document.getElementById('c'), { avatar: name, ...${count} }); if (ctx) live.ctx = ctx
   send({ type: 'ready', avatar: name, loadMs: Math.round(performance.now() - t0) })
 }).catch(fail))
 const dropQueued = () => { playing.forEach((s) => { try { s.stop() } catch (e) {} }); playing.clear(); playAt = 0 }

@@ -60,11 +60,17 @@ public final class AvatarRenderer: @unchecked Sendable {
     public static let markLink = Watermark.link
     /// For the parity tools only: draw the mark as it looks this many seconds after it appeared, instead of by the clock.
     @_spi(Testing) public var markTimeOverride: Double? = nil
+    /// The band across the top of the picture (Session.swift: no site key in a release build, or a key that belongs to another site); 0 when there is none.
+    /// A tap or click on it should open the key's page.
+    public var noticeHeight: Int { notice == nil ? 0 : NoticeBand.height }
+    private var notice: NoticeBand? = nil
+    private var noticeLayer: MTLTexture? = nil       // the band's own layer, for an avatar file without a mark
 
     let rig: AvatarRig
     private let queue: MTLCommandQueue
     private let library: MTLLibrary
     private let pOff: MTLRenderPipelineState, pDraw: MTLRenderPipelineState, pCopy: MTLRenderPipelineState
+    private let pCopyBand: MTLRenderPipelineState?   // for an avatar file without a mark, when the band is on
     private var pPresent: [UInt: MTLRenderPipelineState] = [:]
     private let statBuf: MTLBuffer, readBuf: MTLBuffer
     private let tB: MTLTexture, tOff: MTLTexture, tImg: MTLTexture, tOut: MTLTexture
@@ -197,7 +203,29 @@ public final class AvatarRenderer: @unchecked Sendable {
         pOff = try pipeline("vs_full", "fs_off", .rgba16Float, blend: false)
         pDraw = try pipeline("vs_splat", "fs_splat", .rgba16Float, blend: true)
         pCopy = try pipeline("vs_full", watermark != nil ? "fs_copy_mark" : "fs_copy", .rgba8Unorm, blend: false)
+        pCopyBand = watermark != nil ? nil : try pipeline("vs_full", "fs_copy_mark", .rgba8Unorm, blend: false)
         library = lib
+    }
+
+    /// Shows the band across the top of the picture with this line of text, or takes it away (nil). Call it on the thread that draws.
+    /// It is drawn on the mark's layer; an avatar file without a mark gets that layer just for this, as `setNotice` in src/gpu.js does.
+    @_spi(Testing) public func setNotice(_ text: String?, link: String = "stork.ai/live") {
+        let band = text.map { NoticeBand(text: $0, link: link) }
+        guard band != notice else { return }
+        notice = band
+        if let wm = watermark {
+            wm.notice = band
+            for s in slots { s.wmState = nil }               // every slot's copy of the layer is drawn again, with the band on it
+        } else if let band = band {
+            // a new texture each time, so a frame still on its way to the screen keeps the one it was drawn with
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: size, height: size, mipmapped: false)
+            d.usage = .shaderRead; d.storageMode = AvatarRenderer.uploadStorage(device)
+            let n = size
+            if let t = device.makeTexture(descriptor: d) {
+                band.layer(size: n) { bytes, rowBytes in t.replace(region: MTLRegionMake2D(0, 0, n, n), mipmapLevel: 0, withBytes: bytes, bytesPerRow: rowBytes) }
+                noticeLayer = t
+            }
+        } else { noticeLayer = nil }
     }
 
     /// Draws one frame into the renderer's own 8-bit picture and waits until it is drawn.
@@ -348,8 +376,10 @@ public final class AvatarRenderer: @unchecked Sendable {
         // ---- pass 3: copy to the 8-bit picture, the mark on top
         let d3 = MTLRenderPassDescriptor(); d3.colorAttachments[0].texture = tOut; d3.colorAttachments[0].loadAction = .dontCare; d3.colorAttachments[0].storeAction = .store
         guard let e3 = cmd.makeRenderCommandEncoder(descriptor: d3) else { throw RenderError.metal("no encoder") }
-        e3.setRenderPipelineState(pCopy); e3.setFragmentTexture(tImg, index: 0)
-        if let w = slot.wm { e3.setFragmentTexture(w, index: 1) }
+        e3.setFragmentTexture(tImg, index: 0)
+        if let w = slot.wm { e3.setRenderPipelineState(pCopy); e3.setFragmentTexture(w, index: 1) }
+        else if let w = noticeLayer, let p = pCopyBand { e3.setRenderPipelineState(p); e3.setFragmentTexture(w, index: 1) }
+        else { e3.setRenderPipelineState(pCopy) }
         e3.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3); e3.endEncoding()
     }
 

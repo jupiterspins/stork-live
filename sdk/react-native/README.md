@@ -1,6 +1,6 @@
 # stork-live-react-native
 
-[Stork Live](https://www.stork.ai/live) for React Native and Expo: a talking avatar for voice agents with no API key and no per-minute charge.
+[Stork Live](https://www.stork.ai/live) for React Native and Expo: a talking avatar for voice agents, free for unlimited sessions, with no per-minute charge.
 
 ```sh
 npm install stork-live-react-native
@@ -23,6 +23,7 @@ export default function Screen() {
     <StorkLiveAvatar
       ref={face}
       avatar="a"                                  // 'a' to 'h' are free library faces
+      siteKey="pk_stork_…"                        // free; a development build needs none
       style={{ width: 340, height: 340 }}
       onReady={() => face.current.speak({ url: 'https://example.com/reply.mp3' })}
     />
@@ -45,10 +46,21 @@ The avatar plays the sound itself, in step with the lips. Do not also play the s
 | Prop | Meaning |
 |---|---|
 | `avatar` | A library face, or the https address of your own avatar file without its extension. Changing it swaps the face. |
+| `siteKey` | Your free site key, issued for your app's identifier (the iOS bundle id and the Android application id). See below. |
 | `style` | Size and position of the avatar's box. The picture is square and is fitted inside it. |
 | `background` | Colour behind the avatar while it loads. Default black. |
 | `onReady`, `onSpeaking`, `onError` | Called when a face is on screen, when speech starts or stops, and on a failure. |
 | `webViewProps` | Extra props for the underlying web view. |
+
+## The site key, and what is counted
+
+Stork Live is free for any number of sessions, and each session is counted. Sign in at [stork.ai/dashboard/live](https://www.stork.ai/dashboard/live), add your app's identifiers (the iOS bundle id and the Android application id, separated by a space), and pass the key as `siteKey`. The dashboard then shows your sessions and spoken minutes.
+
+- **A development build** needs no key and shows nothing.
+- **A release build without a key** still works and shows a small band across the top of the avatar asking for one.
+- **What is sent:** when an avatar loads, the key, which face, the SDK's version and your app's identifier; while it speaks, for how long. Nothing about the person using your app: no device or advertising identifier, no audio.
+- The avatar never waits for these calls and works the same if they fail.
+- In the web view form the page cannot prove which app it is in, so a valid key is accepted as it is.
 
 ## How it works, and what that means
 

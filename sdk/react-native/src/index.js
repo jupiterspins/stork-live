@@ -1,8 +1,8 @@
-// Stork Live for React Native and Expo: a talking avatar with no API key and no per-minute charge.
+// Stork Live for React Native and Expo: a talking avatar, free for unlimited sessions, with no per-minute charge.
 //
 //   import { StorkLiveAvatar } from 'stork-live-react-native'
 //   const face = useRef(null)
-//   <StorkLiveAvatar ref={face} avatar="a" style={{ width: 300, height: 300 }} />
+//   <StorkLiveAvatar ref={face} avatar="a" siteKey="pk_stork_…" style={{ width: 300, height: 300 }} />   // the key is free; a development build needs none
 //   face.current.speak({ url })                 // an audio file, for example a text-to-speech reply
 //   face.current.pushAudio(base64Pcm16, 24000)  // or a live voice agent's audio, piece by piece
 //

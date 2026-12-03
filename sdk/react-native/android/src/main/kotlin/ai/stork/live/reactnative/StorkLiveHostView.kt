@@ -49,7 +49,17 @@ class StorkLiveHostView(private val reactContext: ThemedReactContext) : FrameLay
     fun setAvatar(name: String?) {
         val a = name?.takeIf { it.isNotEmpty() } ?: "a"
         if (a == avatar) return
-        avatar = a; loadStarted = SystemClock.elapsedRealtime()
+        avatar = a; wantsLoad = true
+    }
+
+    /** The app's free site key (https://www.stork.ai/dashboard/live); the SDK reads it when it loads an avatar. */
+    fun setSiteKey(key: String?) { face.siteKey = key?.takeIf { it.isNotEmpty() } }
+
+    private var wantsLoad = false
+    fun applyProps() {
+        val a = avatar ?: return
+        if (!wantsLoad) return
+        wantsLoad = false; loadStarted = SystemClock.elapsedRealtime()
         face.load(a)
     }
 

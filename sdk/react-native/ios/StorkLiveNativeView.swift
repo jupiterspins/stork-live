@@ -1,7 +1,7 @@
 // The native form of the avatar on iOS: StorkLiveView from the Swift SDK (Metal), as the React Native view 'StorkLiveNativeView'.
 // The contract with the JavaScript side is in the header of src/native.js.
 //
-//   props     avatar
+//   props     avatar, siteKey
 //   events    onStorkReady { avatar, loadMs }, onStorkSpeaking { speaking, lipFramesDrawn?, lipFramesLate? }, onStorkError { message }
 //   commands  speakUrl(url), pushAudio(base64Pcm16, sampleRate), stop()      (StorkLiveNativeViewManager.swift)
 //
@@ -24,7 +24,15 @@ public final class StorkLiveNativeView: UIView {
     @objc public var onStorkSpeaking: RCTDirectEventBlock?
     @objc public var onStorkError: RCTDirectEventBlock?
     /// A library face ('a' to 'h'), or the https address of an avatar file without its extension.
-    @objc public var avatar: NSString? { didSet { if avatar != oldValue { load() } } }
+    @objc public var avatar: NSString? { didSet { if avatar != oldValue { wantsLoad = true } } }
+    /// The app's free site key (https://www.stork.ai/dashboard/live). Read when an avatar loads, so it is applied before the load below.
+    @objc public var siteKey: NSString? { didSet { face.siteKey = siteKey as String? } }
+    private var wantsLoad = false
+    /// React Native has now set every prop of this update: load once, with the key already in place whatever order they came in.
+    public override func didSetProps(_ changedProps: [String]!) {
+        super.didSetProps(changedProps)
+        if wantsLoad { wantsLoad = false; load() }
+    }
 
     private let face = StorkLiveView(avatar: nil)
     private var loadStarted = 0.0

@@ -4,12 +4,14 @@
 //   storklive-render --avatar a --live 10 [--out outdir]      a window with the live view (StorkLiveView) for 10 seconds, then its statistics
 //                                                             and, with --out, one finished picture (live.png). --avatar takes a library name here too.
 //                                                             With --speak file.wav she says it once she is on screen (--volume 0 keeps the Mac quiet).
+//                                                             --site-key pk_stork_… is your free site key (a release build without one shows the band);
+//                                                             --session-log prints the counting calls and their answers; --session-api sends them elsewhere.
 //   storklive-render --lip speech.wav --out track.json [--chunk 1024]
 //                                                             the lip model's mouth controls for a 16 kHz WAV file, fed in pieces of --chunk samples
 //
 // frames.json is a list of { "bs": [...], "pose": [...] } (an optional "name" becomes the file name; otherwise frame-000.png, ...).
 // A free avatar's mark is always drawn. A frame's optional "t" (seconds since the mark appeared) fixes its animation, so pictures can be
-// compared with the web renderer's; without it the mark follows the clock.
+// compared with the web renderer's; without it the mark follows the clock. --notice key (or site) draws the band across the top as well.
 import Foundation
 import CoreGraphics
 import ImageIO
@@ -24,6 +26,7 @@ func fail(_ message: String) -> Never {
 }
 
 var avatar: String? = nil, framesPath: String? = nil, outDir: String? = nil, bench = 0, exactZ = true, live = 0.0, lipWav: String? = nil, chunk = 1024, speakFile: String? = nil, volume: Float = 1
+var noticeText: String? = nil, siteKey: String? = nil, sessionAPI: String? = nil, sessionLog = false
 var args = Array(CommandLine.arguments.dropFirst())
 while !args.isEmpty {
     let a = args.removeFirst()
@@ -39,6 +42,10 @@ while !args.isEmpty {
     case "--volume": volume = Float(value()) ?? 1
     case "--chunk": chunk = max(1, Int(value()) ?? 1024)
     case "--no-exactz": exactZ = false
+    case "--notice": noticeText = value() == "site" ? "This Stork Live key belongs to another site" : "Stork Live: add your free site key"
+    case "--site-key": siteKey = value()
+    case "--session-api": sessionAPI = value()
+    case "--session-log": sessionLog = true
     case "-h", "--help":
         print("usage: storklive-render --avatar <pack without extension> --frames <frames.json> --out <dir> [--bench <n>] [--no-exactz]")
         exit(0)
@@ -105,13 +112,29 @@ if let lipWav = lipWav {
     } catch { fail("storklive-render: \(error)") }
 }
 
+/// Prints each counting call and its answer, and passes both on untouched.
+final class LoggingTransport: SessionTransport {
+    let inner: SessionTransport = URLSessionTransport.shared
+    func post(_ url: URL, body: Data, timeout: TimeInterval, done: @escaping (Data?) -> Void) {
+        let t0 = Date()
+        print("session: POST \(url.absoluteString) \(String(decoding: body, as: UTF8.self))")
+        inner.post(url, body: body, timeout: timeout) { data in
+            print("session: answer after \(String(format: "%.2f", Date().timeIntervalSince(t0))) s: \(data.map { String(decoding: $0, as: UTF8.self) } ?? "none (failed)")")
+            done(data)
+        }
+    }
+}
+
 #if canImport(AppKit)
 if live > 0, let avatar = avatar {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)                      // a window, but no Dock icon and no stolen focus
     let window = NSWindow(contentRect: NSRect(x: 60, y: 60, width: 512, height: 512), styleMask: [.titled], backing: .buffered, defer: false)
     window.title = "Stork Live"
-    let view = StorkLiveView(avatar: avatar)
+    let view = StorkLiveView(siteKey: siteKey)
+    if let a = sessionAPI, let u = URL(string: a) { view.sessionAPI = u }
+    if sessionLog { view.sessionTransport = LoggingTransport() }
+    view.load(avatar: avatar)
     window.contentView = view
     view.onError = { fail("storklive-render: \($0)") }
     view.volume = volume
@@ -129,7 +152,11 @@ if live > 0, let avatar = avatar {
                 }
                 let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted, .sortedKeys]
                 print(String(data: (try? enc.encode(view.stats)) ?? Data(), encoding: .utf8) ?? "")
-                exit(0)
+                if sessionLog {
+                    print("session: band \(view.noticeShown ?? "none"), spoken \(Int(view.spokenMs.rounded())) ms")
+                    window.contentView = nil                 // the view leaves its window: the last usage call
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) { exit(0) }
+                } else { exit(0) }
             }
         }
     }
@@ -145,6 +172,7 @@ do {
     let pack = try AvatarPack(base: avatar)
     var options = AvatarRenderer.Options(); options.exactZ = exactZ
     let renderer = try AvatarRenderer(pack: pack, options: options)
+    renderer.setNotice(noticeText)
     let loadMs = Date().timeIntervalSince(t0) * 1000
 
     let raw = try Data(contentsOf: URL(fileURLWithPath: (framesPath as NSString).expandingTildeInPath))

@@ -19,6 +19,8 @@ final class Watermark {
     private let birdW: Double, birdH: Double
     private let px: Double, py: Double, pw: Double, ph: Double, LX: Double, LY: Double, k: Double, bcx: Double, bcy: Double
     private let ctx: CGContext
+    /// The band across the top (Notice.swift), drawn on this layer over the lockup and under the bird, as `_wmDraw` does. nil: none.
+    var notice: NoticeBand? = nil
 
     /// nil when the avatar file carries no mark (a licensed avatar). A file that carries one that cannot be read is an error, never "no mark".
     init?(pack A: AvatarPack, size S: Int) throws {
@@ -71,6 +73,7 @@ final class Watermark {
         }
         ctx.clear(CGRect(x: 0, y: 0, width: S, height: S))
         ctx.setAlpha(CGFloat(cl(t / 0.5))); drawImage(pill, px, py, pw, ph); ctx.setAlpha(1)
+        notice?.draw(in: ctx, size: size)
         var pos: P2? = nil, sc = 1.0, rot = 0.0, flap = 1.0, al = 1.0
         let L: P2 = (LX, LY)
         if p < 1.7 {              // in from the upper left, across the picture, down onto the disc

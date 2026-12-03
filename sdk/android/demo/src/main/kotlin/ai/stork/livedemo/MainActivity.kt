@@ -3,7 +3,9 @@
 // Scripted tests, started with an intent extra so they can be driven from adb; evidence goes to the app's external files folder:
 //   adb shell am start -n ai.stork.livedemo/.MainActivity --es test parity     -> parity/plain/*.png, parity/mark/*.png, parity/done.json
 //   adb shell am start -n ai.stork.livedemo/.MainActivity --es test lip        -> lip-track.json
-//   adb shell am start -n ai.stork.livedemo/.MainActivity --es test live [--ef volume 0] [--ei idle 10] [--ez tight true] [--ez stream true]   -> stats.json, lip-log.json
+//   adb shell am start -n ai.stork.livedemo/.MainActivity --es test live [--ef volume 0] [--ei idle 10] [--ez tight true] [--ez stream true] [--ei repeat 4]   -> stats.json, lip-log.json
+// Any run takes [--ez nomark true] and [--es siteKey pk_stork_…] (a debug build needs none; a release build without one shows the "free key" band).
+// The examples use the default identifier; a build with -PdemoAppId=<id> is started as <id>/ai.stork.livedemo.MainActivity.
 package ai.stork.livedemo
 
 import ai.stork.live.AvatarPack
@@ -66,13 +68,25 @@ class MainActivity : Activity() {
         val button = Button(this).apply { text = "Speak"; isEnabled = false }
         column.addView(button, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = 48 })
         column.addView(status)
-        val sample by lazy { readWav(assets.open("sample.wav").use { it.readBytes() }) }
+        // --ei repeat N: the sentence N times over, for a long run
+        val sample by lazy { val (pcm, rate) = readWav(assets.open("sample.wav").use { it.readBytes() }); val n = intent.getIntExtra("repeat", 1).coerceIn(1, 20)
+            (if (n == 1) pcm else FloatArray(pcm.size * n) { pcm[it % pcm.size] }) to rate }
         button.setOnClickListener { val (pcm, rate) = sample; view.speak(pcm, rate) }
         view.onError = { e -> Log.e(tag, "avatar failed", e); say("failed: $e") }
         view.onReady = { button.isEnabled = true; say("face a, idling"); if (test == "live") live(view, sample.first, sample.second) }
+        view.siteKey = intent.getStringExtra("siteKey")
         view.volume = intent.getFloatExtra("volume", 1f); view.tightQuads = intent.getBooleanExtra("tight", false)
         say("loading face a…")
-        view.load(intent.getStringExtra("avatar") ?: "a")
+        if (intent.getBooleanExtra("nomark", false)) {
+            // --ez nomark true: face a as an avatar file of your own would be, without the mark (a copy of its index with the three mark entries left out), to see the band on its own
+            Thread({
+                try {
+                    val base = AvatarPack.address("a")
+                    val manifest = bytes("$base.json", File(cacheDir, "parity/a.json")).toString(Charsets.UTF_8); val blob = bytes("$base.bin", File(cacheDir, "parity/a.bin"))
+                    view.load(AvatarPack(JSONObject(manifest).apply { remove("wm_pill_png"); remove("wm_bird_png"); remove("wm_meta") }.toString(), blob))
+                } catch (e: Throwable) { Log.e(tag, "avatar failed", e); say("failed: $e") }
+            }, "nomark").start()
+        } else view.load(intent.getStringExtra("avatar") ?: "a")
     }
 
     override fun onResume() { super.onResume(); face?.onResume() }

@@ -57,6 +57,8 @@ final class SpeechSession {
     // counters of the newest reply
     private(set) var drawn = 0, late = 0, audioSeconds = 0.0
     private(set) var replies = 0
+    /// Video frames during which she was speaking, over the session's whole life (what the web client counts as `spoken`); it only grows.
+    private(set) var spokenFrames = 0
 
     /// Seconds a piece of sound is held back before it is played.
     let delay: Double
@@ -193,6 +195,7 @@ final class SpeechSession {
         lock.lock(); defer { lock.unlock() }
         let f = Int(((now - tPlay) * SpeechSession.fps).rounded(.down)) + 1
         guard f >= 0 else { return nil }
+        spokenFrames += 1
         let m = frames[f]
         if m != nil { drawn += 1; if firstLip == nil { firstLip = now } } else if Double(f - 1) / SpeechSession.fps < queued { late += 1 }
         for k in frames.keys where k < f - 2 { frames[k] = nil }

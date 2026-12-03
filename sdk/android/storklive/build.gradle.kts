@@ -49,7 +49,7 @@ dependencies {
 //   ORG_GRADLE_PROJECT_signingInMemoryKey / ORG_GRADLE_PROJECT_signingInMemoryKeyPassword  the armoured private key and its passphrase
 // Nothing is signed unless signingInMemoryKey is set, so local runs need no key. Central itself refuses unsigned files.
 mavenPublishing {
-    coordinates("ai.stork", "storklive", "0.1.0")
+    coordinates("ai.stork", "storklive", "0.2.0")
     // the release AAR, its sources, and an empty javadoc jar (Central requires the file, not its contents; the sources jar carries the KDoc)
     configure(AndroidSingleVariantLibrary(javadocJar = JavadocJar.Empty(), sourcesJar = SourcesJar.Sources(), variant = "release"))
     // upload to the Central Portal, wait for its validation, and release without a click in the portal

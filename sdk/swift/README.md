@@ -25,7 +25,8 @@ struct Presenter: View {
     @State private var face: StorkLiveView?
     var body: some View {
         VStack {
-            StorkLiveAvatarView(avatar: "a") { face = $0 }        // "a" to "h" are free library faces; or "https://…/name", or a file path, without extension
+            // "a" to "h" are free library faces; or "https://…/name", or a file path, without extension. The key is free (see below).
+            StorkLiveAvatarView(avatar: "a", siteKey: "pk_stork_…") { face = $0 }
                 .aspectRatio(1, contentMode: .fit)
             Button("Speak") {
                 Task { try await face?.speak(url: Bundle.main.url(forResource: "reply", withExtension: "wav")!) }
@@ -34,6 +35,19 @@ struct Presenter: View {
     }
 }
 ```
+
+In UIKit or AppKit the view is `StorkLiveView(avatar: "a", siteKey: "pk_stork_…")`.
+
+## Site key and what is counted
+
+Stork Live is free for any number of sessions, and each session is counted. A site key is free: sign in at [stork.ai/dashboard/live](https://www.stork.ai/dashboard/live), add your app's bundle identifier, and pass the key as `siteKey`. The dashboard then shows your sessions and spoken minutes.
+
+- **In a debug build** no key is needed, and the band below is never shown.
+- **A release build without a key** works the same and shows a small band across the top of the picture asking for one. So does a key that belongs to another app. A tap on the band opens the dashboard.
+- **What is sent:** when an avatar has loaded, the key, which face (a library letter, or just "own" for a file or address of yours), this client's name and version, the platform (`ios` or `macos`), the app's bundle identifier, and whether it is a debug build; while she speaks, for how long (at most once a minute, and once more when the view leaves its window or the app goes to the background). Nothing about the person using the app is sent: no device or advertising identifier, no cookie, no audio. The requests carry a fixed `User-Agent` (`stork-live-swift/0.2.0`) instead of the app's name and system version.
+- **The avatar never waits for these calls** and works the same if they fail or the device is offline. The code is in [`Sources/StorkLive/Session.swift`](Sources/StorkLive/Session.swift).
+
+"Debug" is how your app was built: the package is compiled from source with your app, in your app's configuration, and reads `#if DEBUG`.
 
 ## With a live agent
 
@@ -67,6 +81,7 @@ func userInterrupted() { face.stop() }          // drops what is queued; her mou
 - **The mark.** An avatar file that carries `wm_pill_png`, `wm_bird_png` and `wm_meta` (every free library face) is always drawn with the "Powered by stork.ai" lockup and the bird's 26-second round, a port of `setWatermark` / `_wmDraw`. There is no option to turn it off. A file without those entries shows none. In `StorkLiveView` the lockup is a link, as on the web.
 - `StorkLiveView` (an `MTKView`; `StorkLiveAvatarView` in SwiftUI) runs the idle behaviour of `_tick` in `src/stork-live.js`: a 25-a-second clock, the blink schedule, the head track and resting mouth from the idle assets (bundled in the package), and `setMouth(_:)` for mouth controls from outside. It does not wait on the main thread: per-frame data goes into a ring of three buffers, the sort runs on a background queue and a frame is drawn with the newest order that has arrived (one frame old in practice), and frames are handed to the display without waiting for the graphics chip. `stats` reports frames drawn, frame time, processor and graphics-chip time.
 - **The lip model.** `LipModel` is `src/local-motion.js` in Swift with Accelerate: log-mel front end (512-point FFT, 80 bands, 10 ms hop), two convolutions, two GRU layers, the output head, and the same streaming bookkeeping, so it can be fed pieces of any size. `LocalMotion` adds the silence gate. The weights (`assets/motion.*`) are bundled in the package. Nothing leaves the device.
+- **Site key and counted sessions.** `Session` is `src/session.js`: one call when an avatar has loaded, the time she has spoken at most once a minute. The band of a release build without a key is `setNotice` / `_noticeDraw` of `src/gpu.js`, drawn with CoreText on the mark's layer (an avatar file without a mark gets that layer for it).
 - **Speaking.** `speak(url:)`, `speak(pcm:sampleRate:)`, `appendAudio(_:sampleRate:)` and `stop()` on `StorkLiveView` follow `speak` in `src/stork-live.js`, with AVAudioEngine for Web Audio: the sound goes to the model at once (resampled to 16 kHz) and to the loudspeaker a moment later, video frame f is due at tPlay + (f - 1) / 25, the mouth eases back to rest when frames run out, and `stats.lipFramesDrawn` / `lipFramesLate` are counted as the web client counts `stats.drawn` / `stats.late`. On iOS the audio session is set to playback (spoken audio).
 - **Live audio.** `appendAudio` takes a voice agent's reply in bursts at any sample rate: gapless queueing, pauses filled with silence, a new reply after a pause of more than a second, `stop()` as interruption, and nothing that grows over a long session (see "With a live agent").
 - `storklive-render` (macOS command line) draws frames offscreen and writes PNG files, opens the live view for a few seconds (optionally speaking a file) and prints its statistics, or dumps the lip model's track for a WAV file.
@@ -102,11 +117,12 @@ swift build -c release
 .build/release/storklive-render --avatar ~/repos/stork-live-avatars/a --frames frames.json --out out [--bench 200]
 ```
 
-`frames.json` is a list of `{ "bs": [...], "pose": [...] }`, with an optional `"name"` per frame (the PNG's file name) and an optional `"t"` (the mark's clock in seconds, so its animation can be compared at a fixed moment). `--bench n` also reports the time for one frame.
+`frames.json` is a list of `{ "bs": [...], "pose": [...] }`, with an optional `"name"` per frame (the PNG's file name) and an optional `"t"` (the mark's clock in seconds, so its animation can be compared at a fixed moment). `--bench n` also reports the time for one frame. `--notice key` (or `site`) draws the band across the top as well.
 
 ```sh
 .build/release/storklive-render --avatar a --live 10 --out out     # the live view in a window for 10 s, then its statistics and out/live.png
 .build/release/storklive-render --avatar a --live 11 --speak ../../examples/sample.wav [--volume 0]    # the same, speaking a file
+.build/release/storklive-render --avatar a --live 4 --site-key pk_stork_… --session-log                # with your site key; prints the counting calls and their answers
 .build/release/storklive-render --lip ../../examples/sample.wav --out track.json [--chunk 1024]        # the lip model's mouth controls for a 16 kHz WAV
 ```
  Avatar files: the free library is the npm package [`stork-live-avatars`](https://www.npmjs.com/package/stork-live-avatars).
@@ -159,7 +175,7 @@ xcrun devicectl device install app --device <device id> build/DeviceBuild/Build/
 xcrun devicectl device process launch --device <device id> --console ai.stork.livedemo
 ```
 
-The app shows face `a` from the free library. She idles for five seconds, says the web example's sentence (`examples/sample.wav`, 9 s) once while the app measures, and says it again while the app records. It leaves its evidence in its Documents folder: `stats.json`, `frame.png` (one finished picture), `speak.mp4` (every finished 512x512 picture of the second sentence at 25 a second, with the sound where the listener heard it), and `launch.txt`.
+The app shows face `a` from the free library. Give it a site key registered for `ai.stork.livedemo` in the environment variable `STORK_SITE_KEY` (`-e '{"STORK_SITE_KEY":"pk_stork_…"}'` on the launch line); a Release build without one shows the band, in its recordings too. She idles for five seconds, says the web example's sentence (`examples/sample.wav`, 9 s) once while the app measures, and says it again while the app records. It leaves its evidence in its Documents folder: `stats.json`, `frame.png` (one finished picture), `speak.mp4` (every finished 512x512 picture of the second sentence at 25 a second, with the sound where the listener heard it), and `launch.txt`.
 
 ```sh
 xcrun devicectl device copy from --device <device id> --domain-type appDataContainer --domain-identifier ai.stork.livedemo \

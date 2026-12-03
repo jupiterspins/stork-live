@@ -15,6 +15,12 @@ class StorkLiveViewManager : SimpleViewManager<StorkLiveHostView>() {
     @ReactProp(name = "avatar")
     fun setAvatar(view: StorkLiveHostView, avatar: String?) { view.setAvatar(avatar) }
 
+    @ReactProp(name = "siteKey")
+    fun setSiteKey(view: StorkLiveHostView, siteKey: String?) { view.setSiteKey(siteKey) }
+
+    /** Every prop of this update is set: load now, so the key is in place whatever order the props came in. */
+    override fun onAfterUpdateTransaction(view: StorkLiveHostView) { super.onAfterUpdateTransaction(view); view.applyProps() }
+
     override fun getExportedCustomDirectEventTypeConstants(): MutableMap<String, Any> = mutableMapOf(
         StorkLiveEvent.READY to mapOf("registrationName" to "onStorkReady"),
         StorkLiveEvent.SPEAKING to mapOf("registrationName" to "onStorkSpeaking"),

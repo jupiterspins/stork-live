@@ -22,7 +22,7 @@ struct ContentView: View {
         ZStack {
             Color.black.ignoresSafeArea()
             VStack(spacing: 16) {
-                StorkLiveAvatarView(avatar: DemoModel.avatar) { model.attach($0) }
+                StorkLiveAvatarView(avatar: DemoModel.avatar, siteKey: DemoModel.siteKey) { model.attach($0) }
                     .aspectRatio(1, contentMode: .fit)
                     .frame(maxWidth: .infinity)
                 Text(model.status).font(.system(size: 13, design: .monospaced)).foregroundColor(.gray).multilineTextAlignment(.center).padding(.horizontal, 16)
@@ -35,6 +35,8 @@ struct ContentView: View {
 @MainActor
 final class DemoModel: ObservableObject {
     static let avatar = "a"                       // from https://cdn.jsdelivr.net/npm/stork-live-avatars@1/a (.json and .bin)
+    /// The free site key (https://www.stork.ai/dashboard/live), from the environment variable STORK_SITE_KEY. A debug build needs none; a release build without one shows the band.
+    static let siteKey = ProcessInfo.processInfo.environment["STORK_SITE_KEY"]
     static let idleSeconds = 5.0
     @Published var status = "loading…"
     private weak var view: StorkLiveView?

@@ -8,13 +8,13 @@ try { WebView = require('react-native-webview').WebView } catch (e) {}
 import { bridgeHtml } from './bridge.js'
 
 export const StorkLiveWebAvatar = forwardRef(function StorkLiveWebAvatar(
-  { avatar = 'a', style, background = '#000', clientUrl, onReady, onSpeaking, onError, webViewProps },
+  { avatar = 'a', siteKey, style, background = '#000', clientUrl, onReady, onSpeaking, onError, webViewProps },
   ref,
 ) {
   if (!WebView) throw new Error('stork-live-react-native: install react-native-webview to draw the avatar in a web view (Expo Go), or make a native build to use the native view')
   const web = useRef(null), first = useRef(avatar)
   // the page is built once; a later change of `avatar` is sent as a message, so the page does not reload
-  const source = useMemo(() => ({ html: bridgeHtml({ avatar: first.current, clientUrl, background }), baseUrl: 'https://cdn.jsdelivr.net/' }), [clientUrl, background])
+  const source = useMemo(() => ({ html: bridgeHtml({ avatar: first.current, siteKey, debug: typeof __DEV__ !== 'undefined' && !!__DEV__, clientUrl, background }), baseUrl: 'https://cdn.jsdelivr.net/' }), [clientUrl, background, siteKey])
   const post = useCallback((m) => { if (web.current) web.current.postMessage(JSON.stringify(m)) }, [])
   const shown = useRef(avatar)
   if (shown.current !== avatar) { shown.current = avatar; post({ type: 'avatar', avatar }) }

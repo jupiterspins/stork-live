@@ -10,13 +10,13 @@ A native port of the [Stork Live](https://www.stork.ai/live) avatar renderer: th
 
 ```kotlin
 dependencies {
-    implementation("ai.stork:storklive:0.1.0")      // Maven Central
+    implementation("ai.stork:storklive:0.2.0")      // Maven Central
 }
 ```
 
 The library's own manifest brings two things into your app, so there is nothing to add by hand:
 
-- `android.permission.INTERNET`, to download avatars;
+- `android.permission.INTERNET`, to download avatars and to count sessions (see "Site key and what is counted");
 - `<uses-feature android:glEsVersion="0x00030000" android:required="true" />`: the avatar needs OpenGL ES 3.0, and with this line Google Play does not offer your app to the few devices without it. If the avatar is an optional part of your app, override it in your own manifest with `<uses-feature android:glEsVersion="0x00030000" android:required="false" tools:replace="android:required" />` and handle `onError`.
 
 Its only dependency is the Kotlin standard library. It needs no ProGuard/R8 rules. minSdk 26.
@@ -28,6 +28,7 @@ val face = StorkLiveView(context)
 layout.addView(face)                       // any size; the square picture is centred in it
 face.onReady = { /* she is on screen */ }
 face.onError = { e -> Log.e("app", "avatar failed", e) }
+face.siteKey = "pk_stork_…"                // free: https://www.stork.ai/dashboard/live; not needed in a debug build
 face.load("a")                             // "a" to "h" are free library faces; or "https://…/name", or a file path, without extension
 
 face.speak(pcm, 24000)                     // a whole sentence: mono floats at any sample rate
@@ -43,6 +44,17 @@ face.stop()                                // when the turn is over
 Call `face.onResume()` / `face.onPause()` from your activity (it is a `GLSurfaceView`), and `face.destroy()` when done. `face.stats` reports frames drawn and skipped, processor and graphics-chip time per frame (mean and 95th percentile), lip frames drawn and late, and the lip model's cost. `face.tightQuads = true` before `load()` turns on the faster quads described below.
 
 The app needs the `INTERNET` permission to download avatars (the library's manifest asks for it). Avatar files: the free library is the npm package [`stork-live-avatars`](https://www.npmjs.com/package/stork-live-avatars), served by jsDelivr; a downloaded avatar is kept in the app's cache folder.
+
+## Site key and what is counted
+
+Stork Live is free for any number of sessions, and each session is counted. A site key is free: sign in at [stork.ai/dashboard/live](https://www.stork.ai/dashboard/live), add your app's identifier (its package name, such as `com.example.app`), and set the key as `face.siteKey` before `load()`. The dashboard then shows your sessions and spoken minutes.
+
+- **In a debug build** (a debuggable app: `ApplicationInfo.FLAG_DEBUGGABLE`) no key is needed, and the band is never shown.
+- **In a release build without a key** the avatar still works and shows a small band across the top of the picture asking for one. The band is also shown when the server does not know the key or the key belongs to another app. A tap on it opens the dashboard.
+- **What is sent:** when an avatar has loaded (once per `load`), the key, which face (a library letter, or just `own` for an avatar file of your own), this client's name and version (`android`, `0.2.0`), your app's package name, and whether the build is debuggable; while she speaks, for how long (a running total, at most once a minute, and once more when the view is detached or the app goes to the background). Nothing about the person using your app is sent: no device or advertising identifier, no audio; the request's `User-Agent` is `stork-live-android/0.2.0`, not the phone's model.
+- **The avatar never waits for these calls** and works the same if they fail (they are made on their own thread, with an 8-second timeout). The code is in [`Session.kt`](storklive/src/main/kotlin/ai/stork/live/Session.kt), a port of [`src/session.js`](../../src/session.js).
+
+To see what was sent and answered in a release build: `adb shell setprop log.tag.StorkLive DEBUG`, then `adb logcat -s StorkLive` (a debuggable app logs it without the property). The key itself is not logged.
 
 ## What works
 
@@ -69,7 +81,7 @@ The app needs the `INTERNET` permission to download avatars (the library's manif
 - No audio focus handling, no reaction to a headset being unplugged.
 - The avatar's whole file (13.7 MB) stays in memory while the view lives, so that the textures can be rebuilt after the graphics context is lost.
 - The mark's bird is drawn by `android.graphics` where the web uses a 2D canvas: same place, size, angle and timing, but its outline is smoothed slightly differently (see the numbers). The bird's drop shadow while flying is built by hand (a blurred copy of its alpha).
-- Version 0.1.0 is on Maven Central (released 2 December 2026, and installed from there into a fresh project).
+- Version 0.1.0 is on Maven Central (released 2 December 2026, and installed from there into a fresh project). Version 0.2.0 (the site key and counted sessions) is in this folder and has not been published yet.
 
 ## Build
 
@@ -81,14 +93,16 @@ echo "sdk.dir=$HOME/Library/Android/sdk" > local.properties      # or set ANDROI
 ./gradlew test                       # loader encodings, lip model against the JavaScript model, resampler (desktop JVM)
 ./gradlew :demo:assembleRelease      # demo/build/outputs/apk/release/demo-release.apk (optimised by R8, signed with the debug key)
 adb install -r demo/build/outputs/apk/release/demo-release.apk
-adb shell am start -n ai.stork.livedemo/.MainActivity
+adb shell am start -n ai.stork.livedemo/.MainActivity            # add: --es siteKey pk_stork_…   (a release build without one shows the "free key" band)
 ```
+
+A site key is registered for an app identifier. `-PdemoAppId=<id>` builds the same demo under another identifier (it is then started as `<id>/ai.stork.livedemo.MainActivity`).
 
 To use the library from another project, include the `storklive` folder as a module (`include(":storklive")`, `project(":storklive").projectDir = file("…/sdk/android/storklive")`) and depend on `project(":storklive")`.
 
 ## The public interface
 
-The module is compiled in Kotlin's explicit-API mode. Public: `StorkLiveView` and `StorkLiveStats`; `AvatarPack` (and `AvatarPackException`) for loading an avatar yourself; `AvatarRenderer` with `OffscreenGl` for drawing pictures without a view; `LipModel`, `LocalMotion` and `LipFrames` for the mouth controls alone; `readWav`. Everything else (`AvatarRig`, `DrawOrder`, `IdleDriver`, `Resampler`, the shaders, the mark, the audio session) is `internal`.
+The module is compiled in Kotlin's explicit-API mode. Public: `StorkLiveView` (with `siteKey`) and `StorkLiveStats`; `AvatarPack` (and `AvatarPackException`) for loading an avatar yourself; `AvatarRenderer` with `OffscreenGl` for drawing pictures without a view; `LipModel`, `LocalMotion` and `LipFrames` for the mouth controls alone; `readWav`. Everything else (`AvatarRig`, `DrawOrder`, `IdleDriver`, `Resampler`, the shaders, the mark and the band, the audio session, the counted session) is `internal`.
 
 ## Publishing
 
@@ -204,4 +218,4 @@ Nothing else changes. On the Pixel 6 Pro the pictures are byte-identical and the
 ./gradlew test
 ```
 
-`AvatarPackTest`: each encoding against values worked out by hand from `src/pack.js`'s formulas, refusal of a newer format and of broken files, and a real library face (read from `$STORKLIVE_AVATARS`, or a `stork-live-avatars` folder next to this repository; skipped without it). `LipModelTest`: the JavaScript track, piece-size independence, the delay rule, the resampler.
+`AvatarPackTest`: each encoding against values worked out by hand from `src/pack.js`'s formulas, refusal of a newer format and of broken files, and a real library face (read from `$STORKLIVE_AVATARS`, or a `stork-live-avatars` folder next to this repository; skipped without it). `LipModelTest`: the JavaScript track, piece-size independence, the delay rule, the resampler. `SessionTest`: counted sessions against a small server on the same machine: the exact fields sent, no `Origin`, the band's rules (at once without a key, when the server says so, never in a debug build), usage only with a session and only when the total grew, and that failures are silent.

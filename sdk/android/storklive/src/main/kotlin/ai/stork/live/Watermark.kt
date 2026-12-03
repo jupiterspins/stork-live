@@ -10,6 +10,8 @@ import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
+import android.graphics.Typeface
+import android.os.Build
 import java.nio.ByteBuffer
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -17,6 +19,43 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
+
+/**
+ * The band across the top of the picture with a line of text (Session.kt: a release build without a site key, or a key that belongs
+ * to another site). A port of `_noticeDraw` in src/gpu.js. It is drawn on the same layer as the mark; an avatar file without a mark
+ * gets that layer just for this (AvatarRenderer.setNotice).
+ */
+internal object NoticeBand {
+    /** Height of the band in picture pixels; the whole band is a link. */
+    const val HEIGHT = 40
+    private const val LINK_TEXT = "stork.ai/live \u2192"
+    private val fill = Paint().apply { color = 0xE00C0C14.toInt() }                     // rgba(12,12,20,0.88)
+    private val text = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+        textSize = 17f                                                                  // canvas: '600 17px system-ui'
+        typeface = if (Build.VERSION.SDK_INT >= 28) Typeface.create(Typeface.SANS_SERIF, 600, false) else Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    }
+
+    fun draw(c: Canvas, size: Int, line: String): Unit = synchronized(this) {
+        val s = size.toFloat(); val h = HEIGHT.toFloat()
+        c.drawRect(0f, 0f, s, h, fill)
+        val fm = text.fontMetrics; val y = h / 2 + 1 - (fm.ascent + fm.descent) / 2    // canvas: textBaseline 'middle' at H / 2 + 1
+        // canvas: fillText(text, 14, y, S - 150) squeezes a line that is wider than that
+        text.color = 0xFFFAF8F4.toInt(); text.textAlign = Paint.Align.LEFT; text.textScaleX = 1f
+        val w = text.measureText(line); if (w > s - 150) text.textScaleX = (s - 150) / w
+        c.drawText(line, 14f, y, text)
+        text.color = 0xFFF15A29.toInt(); text.textAlign = Paint.Align.RIGHT; text.textScaleX = 1f
+        c.drawText(LINK_TEXT, s - 14, y, text)
+    }
+}
+
+/** A bitmap holds premultiplied colour; a WebGL upload of a 2D canvas is not premultiplied. In place, RGBA bytes. */
+internal fun unpremultiply(d: ByteArray) {
+    var i = 0; val n = d.size
+    while (i < n) { val a = d[i + 3].toInt() and 255
+        if (a in 1..254) { val h = a / 2
+            d[i] = min(255, ((d[i].toInt() and 255) * 255 + h) / a).toByte(); d[i + 1] = min(255, ((d[i + 1].toInt() and 255) * 255 + h) / a).toByte(); d[i + 2] = min(255, ((d[i + 2].toInt() and 255) * 255 + h) / a).toByte() }
+        i += 4 }
+}
 
 internal class Watermark private constructor(pack: AvatarPack, private val size: Int) {
     companion object {
@@ -101,8 +140,8 @@ internal class Watermark private constructor(pack: AvatarPack, private val size:
         c.drawBitmap(im, null, dst, paint)
     }
 
-    /** Draws the mark as it looks `t` seconds after it appeared. The result is size x size RGBA bytes, alpha NOT premultiplied, top row first (what WebGL gets from a 2D canvas). */
-    fun draw(t: Double): ByteBuffer {
+    /** Draws the mark as it looks `t` seconds after it appeared, with the band's line of text across the top if there is one. The result is size x size RGBA bytes, alpha NOT premultiplied, top row first (what WebGL gets from a 2D canvas). */
+    fun draw(t: Double, notice: String? = null): ByteBuffer {
         val S = size.toDouble(); val p = t % 26
         fun io(e: Double) = if (e < 0.5) 2 * e * e else 1 - 2 * (1 - e) * (1 - e)
         fun cl(v: Double) = max(0.0, min(1.0, v))
@@ -110,6 +149,7 @@ internal class Watermark private constructor(pack: AvatarPack, private val size:
             return doubleArrayOf(m * m * m * a[0] + 3 * m * m * e * b[0] + 3 * m * e * e * c[0] + e * e * e * d[0], m * m * m * a[1] + 3 * m * m * e * b[1] + 3 * m * e * e * c[1] + e * e * e * d[1]) }
         bitmap.eraseColor(0)
         drawImage(canvas, pill, px, py, pw, ph, cl(t / 0.5))
+        if (notice != null) NoticeBand.draw(canvas, size, notice)
         var pos: DoubleArray? = null; var sc = 1.0; var rot = 0.0; var flap = 1.0; var al = 1.0
         val L = doubleArrayOf(lx, ly)
         if (p < 1.7) {            // in from the upper left, across the picture, down onto the disc
@@ -139,13 +179,8 @@ internal class Watermark private constructor(pack: AvatarPack, private val size:
                 canvas.drawBitmap(layer, ox.toFloat(), oy.toFloat(), paint)
             } else bird(canvas, 0, 0, al)
         }
-        // the bitmap holds premultiplied colour; a WebGL upload of a 2D canvas is not premultiplied
         buffer.rewind(); bitmap.copyPixelsToBuffer(buffer); buffer.rewind()
-        val d = bytes; var i = 0; val n = d.size
-        while (i < n) { val a = d[i + 3].toInt() and 255
-            if (a in 1..254) { val h = a / 2
-                d[i] = min(255, ((d[i].toInt() and 255) * 255 + h) / a).toByte(); d[i + 1] = min(255, ((d[i + 1].toInt() and 255) * 255 + h) / a).toByte(); d[i + 2] = min(255, ((d[i + 2].toInt() and 255) * 255 + h) / a).toByte() }
-            i += 4 }
+        unpremultiply(bytes)
         drawnState = state(t)
         return buffer
     }

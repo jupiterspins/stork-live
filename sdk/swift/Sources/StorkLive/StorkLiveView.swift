@@ -1,8 +1,8 @@
 // StorkLiveView: the avatar, alive, in a view. It idles on its own (blinks, head movement, resting mouth) exactly as the web client does,
 // and takes mouth controls from outside through `setMouth` (the hook for the lip model, which is not ported yet).
 //
-//   let view = StorkLiveView(avatar: "a")                          // a free library face, or an address without extension, or a file path
-//   StorkLiveAvatarView(avatar: "a")                               // the same in SwiftUI
+//   let view = StorkLiveView(avatar: "a", siteKey: "pk_stork_…")   // a free library face, or an address without extension, or a file path
+//   StorkLiveAvatarView(avatar: "a", siteKey: "pk_stork_…")        // the same in SwiftUI
 //   try await view.speak(url: fileURL)                             // her lips follow the sound; the sound is played in step with them
 //   try view.appendAudio(samples, sampleRate: 24000)               // or live sound, piece by piece (a voice agent's stream); view.stop() ends it
 //
@@ -138,9 +138,31 @@ public final class StorkLiveView: MTKView {
     public var speechEndTime: Double? { speech.flatMap { $0.isOpen ? $0.heardEnd : nil } }
     private var loading: Task<Void, Never>?
 
+    /// Your free site key, from https://www.stork.ai/dashboard/live (add your app's bundle identifier there). Not needed in a debug build.
+    /// A release build without one works the same and shows a small band asking for it. It is read when an avatar has loaded, so set it
+    /// before that (the initialiser does).
+    ///
+    /// Stork Live is free for any number of sessions, and each is counted: when an avatar has loaded, the key, which face, this client's
+    /// version and the app's bundle identifier are sent to Stork; while she speaks, for how long. Nothing about the person using the app
+    /// is sent, the avatar never waits for these calls, and it works the same if they fail (Session.swift).
+    public var siteKey: String?
+    /// Where the counting calls go and what sends them. For tests.
+    @_spi(Testing) public var sessionAPI: URL = Session.api
+    @_spi(Testing) public var sessionTransport: SessionTransport = URLSessionTransport.shared
+    /// Why the band is on the picture now: "key", "site", or nil when it is not.
+    @_spi(Testing) public private(set) var noticeShown: String?
+    /// Milliseconds she has spoken during the session of the avatar now on screen (what the usage calls report).
+    @_spi(Testing) public var spokenMs: Double { Double((speech?.spokenFrames ?? 0) - spokenBase) / SpeechSession.fps * 1000 }
+    var debugBuild = Build.isDebug
+    private var counted: Session?
+    private var spokenBase = 0                       // the speech counter's reading when this avatar's session began
+    private var usageTimer: Timer?
+
     /// `avatar`: a library name ("a"), an address without extension ("https://…/a"), or a file path without extension. nil: call `load` later.
-    public init(avatar: String? = nil, device: MTLDevice? = nil) {
+    /// `siteKey`: your free site key (see `siteKey`); not needed in a debug build.
+    public init(avatar: String? = nil, siteKey: String? = nil, device: MTLDevice? = nil) {
         super.init(frame: .zero, device: device ?? MTLCreateSystemDefaultDevice())
+        self.siteKey = siteKey
         setUp()
         if let a = avatar { load(avatar: a) }
     }
@@ -160,7 +182,15 @@ public final class StorkLiveView: MTKView {
         #if canImport(UIKit)
         isOpaque = true; backgroundColor = .black
         addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped(_:))))
+        NotificationCenter.default.addObserver(self, selector: #selector(goingAway), name: UIApplication.didEnterBackgroundNotification, object: nil)
+        #elseif canImport(AppKit)
+        NotificationCenter.default.addObserver(self, selector: #selector(goingAway), name: NSApplication.willTerminateNotification, object: nil)
         #endif
+    }
+
+    deinit {
+        usageTimer?.invalidate()
+        counted?.report(spokenMs)
     }
 
     // MARK: loading
@@ -175,7 +205,7 @@ public final class StorkLiveView: MTKView {
                 if Task.isCancelled { return }
                 DispatchQueue.main.async { [weak self] in
                     guard let self = self else { return }
-                    do { try self.start(r, pack) } catch { self.onError?(error) }
+                    do { try self.start(r, pack, face: Session.face(avatar)) } catch { self.onError?(error) }
                 }
             } catch {
                 if Task.isCancelled { return }
@@ -187,16 +217,72 @@ public final class StorkLiveView: MTKView {
     /// Shows an avatar that is already unpacked. Unpacking and uploading take a few hundred milliseconds; `load(avatar:)` does them off the main thread.
     public func load(pack: AvatarPack) throws {
         loading?.cancel()
-        try start(try AvatarRenderer(pack: pack, device: device), pack)
+        try start(try AvatarRenderer(pack: pack, device: device), pack, face: "own")
     }
 
-    private func start(_ r: AvatarRenderer, _ pack: AvatarPack) throws {
+    private func start(_ r: AvatarRenderer, _ pack: AvatarPack, face: String) throws {
         let d = try IdleDriver(avatar: pack, idle: try IdleDriver.bundledIdle(), mouthControls: r.mouthControls)
+        sayUsage(last: true)                             // the avatar that was on screen until now
         renderer = r; driver = d; collector = StatsCollector()
         t0 = CACurrentMediaTime(); shown = -1; pendingMouth = nil
         isPaused = false
+        count(face)
         onReady?()
     }
+
+    // MARK: counted sessions (Session.swift)
+
+    /// Tells Stork this avatar has loaded, then how long it speaks. Nothing here is waited for; a failure changes nothing.
+    private func count(_ face: String) {
+        spokenBase = speech?.spokenFrames ?? 0
+        noticeShown = nil
+        let s = Session(Session.Options(siteKey: siteKey, face: face, debug: debugBuild, api: sessionAPI), transport: sessionTransport) { [weak self] s, why in
+            guard let self = self, self.counted === s else { return }
+            self.show(why)
+        }
+        counted = s
+        if let why = s.noticeAtOnce { show(why) }
+        s.start()
+        if usageTimer == nil {
+            let t = Timer(timeInterval: 60, repeats: true) { [weak self] _ in self?.sayUsage(last: false) }
+            RunLoop.main.add(t, forMode: .common); usageTimer = t
+        }
+    }
+
+    /// The band across the top: "free key" in a release build without one, or a key that belongs to another site. A tap leads to the key.
+    private func show(_ why: Session.Notice) {
+        noticeShown = why.rawValue
+        renderer?.setNotice(why.text, link: Session.Notice.link)
+    }
+
+    /// `last`: the view is leaving its window or the app is going to the background, so ask for the time to finish the request.
+    private func sayUsage(last: Bool) {
+        guard let s = counted else { return }
+        #if canImport(UIKit)
+        if last {
+            var task = UIBackgroundTaskIdentifier.invalid
+            let end = { DispatchQueue.main.async { if task != .invalid { UIApplication.shared.endBackgroundTask(task); task = .invalid } } }
+            task = UIApplication.shared.beginBackgroundTask(withName: "ai.stork.live.usage", expirationHandler: end)
+            s.report(spokenMs, done: end)
+            return
+        }
+        #endif
+        s.report(spokenMs)
+    }
+
+    @objc private func goingAway() { sayUsage(last: true) }
+
+    #if canImport(UIKit)
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { sayUsage(last: true) }
+    }
+    #elseif canImport(AppKit)
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { sayUsage(last: true) }
+    }
+    #endif
 
     // MARK: driving it
 
@@ -276,7 +362,14 @@ public final class StorkLiveView: MTKView {
         if !ok { c.skip(); snapshots = takers + snapshots }
     }
 
-    // MARK: the mark is a link
+    // MARK: the mark and the band are links
+
+    private func isOnNotice(_ p: CGPoint) -> Bool {
+        guard let r = renderer, r.noticeHeight > 0, bounds.width > 0, bounds.height > 0 else { return false }
+        let side = min(bounds.width, bounds.height), k = CGFloat(r.size) / side
+        let x = (p.x - (bounds.width - side) / 2) * k, y = (p.y - (bounds.height - side) / 2) * k
+        return x >= 0 && x <= CGFloat(r.size) && y >= 0 && y <= CGFloat(r.noticeHeight)
+    }
 
     private func isOnMark(_ p: CGPoint) -> Bool {
         guard let r = renderer, let rect = r.markLinkRect, bounds.width > 0, bounds.height > 0 else { return false }
@@ -286,13 +379,16 @@ public final class StorkLiveView: MTKView {
 
     #if canImport(UIKit)
     @objc private func tapped(_ g: UITapGestureRecognizer) {
-        if isOnMark(g.location(in: self)) { UIApplication.shared.open(AvatarRenderer.markLink) }
+        let p = g.location(in: self)
+        if isOnNotice(p) { UIApplication.shared.open(Session.keyLink) }
+        else if isOnMark(p) { UIApplication.shared.open(AvatarRenderer.markLink) }
     }
     #elseif canImport(AppKit)
     public override func mouseUp(with event: NSEvent) {
         var p = convert(event.locationInWindow, from: nil)
         if !isFlipped { p.y = bounds.height - p.y }
-        if isOnMark(p) { NSWorkspace.shared.open(AvatarRenderer.markLink) } else { super.mouseUp(with: event) }
+        if isOnNotice(p) { NSWorkspace.shared.open(Session.keyLink) }
+        else if isOnMark(p) { NSWorkspace.shared.open(AvatarRenderer.markLink) } else { super.mouseUp(with: event) }
     }
     #endif
 }
@@ -300,16 +396,21 @@ public final class StorkLiveView: MTKView {
 #if canImport(SwiftUI)
 import SwiftUI
 
-/// The avatar in SwiftUI. `onView` hands you the view once, for `setMouth`, `stats` and `snapshot`.
+/// The avatar in SwiftUI. `siteKey`: your free site key from https://www.stork.ai/dashboard/live; not needed in a debug build.
+/// `onView` hands you the view once, for `speak`, `appendAudio`, `stats` and `snapshot`.
 public struct StorkLiveAvatarView {
     public let avatar: String
+    public var siteKey: String?
     public var onView: ((StorkLiveView) -> Void)?
-    public init(avatar: String, onView: ((StorkLiveView) -> Void)? = nil) { self.avatar = avatar; self.onView = onView }
+    public init(avatar: String, siteKey: String? = nil, onView: ((StorkLiveView) -> Void)? = nil) { self.avatar = avatar; self.siteKey = siteKey; self.onView = onView }
 
     public final class Coordinator { var avatar = "" }
     public func makeCoordinator() -> Coordinator { Coordinator() }
-    private func make(_ c: Coordinator) -> StorkLiveView { c.avatar = avatar; let v = StorkLiveView(avatar: avatar); onView?(v); return v }
-    private func update(_ v: StorkLiveView, _ c: Coordinator) { if c.avatar != avatar { c.avatar = avatar; v.load(avatar: avatar) } }
+    private func make(_ c: Coordinator) -> StorkLiveView { c.avatar = avatar; let v = StorkLiveView(avatar: avatar, siteKey: siteKey); onView?(v); return v }
+    private func update(_ v: StorkLiveView, _ c: Coordinator) {
+        v.siteKey = siteKey                              // used by the next avatar that loads
+        if c.avatar != avatar { c.avatar = avatar; v.load(avatar: avatar) }
+    }
 }
 #if canImport(UIKit)
 extension StorkLiveAvatarView: UIViewRepresentable {

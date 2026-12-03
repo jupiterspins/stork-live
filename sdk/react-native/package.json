@@ -1,6 +1,6 @@
 {
   "name": "stork-live-react-native",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Stork Live for React Native and Expo: a talking avatar for voice agents with no API key and no per-minute charge. Native on iOS and Android, web view in Expo Go.",
   "type": "module",
   "main": "./src/index.js",
