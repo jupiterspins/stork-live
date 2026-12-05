@@ -56,6 +56,7 @@ Each folder is a complete starter. Copy it, fill in `.env`, and run it.
 | [examples/livekit](examples/livekit) | A LiveKit Agents voice agent in Python, a token server and a page. |
 | [examples/pipecat](examples/pipecat) | A Pipecat bot on `SmallWebRTCTransport` and a page. |
 | [examples/openai-realtime](examples/openai-realtime) | Browser WebRTC to OpenAI Realtime, with a small server that mints the short-lived key. |
+| [examples/vapi](examples/vapi) | A Vapi web call. One page, no server. |
 
 The pages load the client from the CDN and use the free face `'a'`. The agent code needs no avatar plugin.
 
@@ -148,7 +149,7 @@ The renderer is a web page, so on iOS and Android it runs inside the system web 
 | `assets/idle.*` | Head-movement track, resting mouth, eye shapes. |
 | `assets/motion.*` | The in-page motion model's weights. |
 | `examples/index.html` | A page with a sample sentence and a microphone demo. |
-| `examples/livekit`, `examples/pipecat`, `examples/openai-realtime` | Voice agent starters. Not part of the npm package. |
+| `examples/livekit`, `examples/pipecat`, `examples/openai-realtime`, `examples/vapi` | Voice agent starters. Not part of the npm package. |
 
 ## Free and paid
 

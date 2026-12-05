@@ -11,8 +11,9 @@ Each snippet below was run against a real agent on 2 December 2026, in Chrome, w
 | Pipecat | a Pipecat 1.17 bot speaking through its WebRTC transport |
 | OpenAI Realtime | a `gpt-realtime` session over WebRTC |
 | Gemini Live | a `gemini-4-live` session over WebSocket, with `stork-live` 0.1.4 |
+| Vapi | a default Vapi assistant on a web call, with `@vapi-ai/web` 3.1.1 and `stork-live` 0.2, on 5 December 2026 |
 
-Runnable starters for all three, with the agent code and run steps: [examples/livekit](../examples/livekit), [examples/pipecat](../examples/pipecat), [examples/openai-realtime](../examples/openai-realtime).
+Runnable starters, with the agent code and run steps: [examples/livekit](../examples/livekit), [examples/pipecat](../examples/pipecat), [examples/openai-realtime](../examples/openai-realtime), [examples/vapi](../examples/vapi).
 
 ## LiveKit Agents
 
@@ -96,6 +97,21 @@ function play(pcm16) {                                // one decoded chunk, an I
 ```
 
 Connect `src` to `out` only, not to `ctx.destination`: the avatar plays the sound. The demo on [stork.ai/live](https://www.stork.ai/live) works this way, run on 2 December 2026 with `gemini-4-live` in Chrome.
+
+## Vapi
+
+```js
+import Vapi from '@vapi-ai/web'
+
+const vapi = new Vapi(VAPI_PUBLIC_KEY)
+vapi.on('audio', (player) => {
+  player.muted = true              // Vapi's own <audio> element: silence it
+  live.speak(player.srcObject)     // the avatar plays the assistant's voice, in step with the lips
+})
+await vapi.start(ASSISTANT_ID)
+```
+
+Vapi's web SDK plays the assistant through an `<audio>` element of its own and hands it over in the `audio` event. Mute that element, or the voice is heard twice. Nothing changes in the assistant. Starter: [examples/vapi](../examples/vapi).
 
 ## Anything else
 

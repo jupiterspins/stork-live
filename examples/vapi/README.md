@@ -41,3 +41,4 @@ The avatar plays the assistant's voice about a third of a second late, so lips a
 - On your own machine no Stork site key is needed. On a live site add `siteKey: 'pk_stork_…'` to `StorkLive.mount`; the key is free.
 - Vapi bills the call for as long as it is open. Press "Stop" when you are done.
 - Use headphones if the assistant hears itself through your speakers.
+- Run end to end on 5 December 2026 against a default Vapi assistant, with `@vapi-ai/web` 3.1.1 and `stork-live` 0.2 in Chrome.

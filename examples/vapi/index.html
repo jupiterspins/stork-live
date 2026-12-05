@@ -57,6 +57,4 @@ const hangUp = (text) => {
   live.stop(); $('start').disabled = false; $('stop').disabled = true; say(text)
 }
 $('stop').onclick = () => hangUp('Stopped.')
-
-window.storkTest = { live, faceTheVoice }   // used by the example's own check; harmless to leave
 </script>

@@ -12,13 +12,13 @@
 <button id="start" disabled>Start talking</button><button id="stop" disabled>Stop</button>
 <div id="status">Loading the avatar…</div>
 <script type="module">
-import { StorkLive } from 'https://cdn.jsdelivr.net/npm/stork-live@0.1/src/stork-live.js'
+import { StorkLive } from 'https://cdn.jsdelivr.net/npm/stork-live@0.2/src/stork-live.js'
 
 const $ = (id) => document.getElementById(id), say = (text) => { $('status').textContent = text }
 let live, pc, mic
 
 try {
-  live = await StorkLive.mount($('face'), { avatar: 'a' })   // 'a' is a free face: no key, no account
+  live = await StorkLive.mount($('face'), { avatar: 'a' })   // 'a' is a free face. No site key on your own machine; a live site adds siteKey: 'pk_stork_…' (free)
   $('start').disabled = false; say('Ready. She idles until the model speaks.')
 } catch (e) { say('Avatar: ' + (e.message || e)) }
 
