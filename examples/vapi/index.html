@@ -1,0 +1,62 @@
+<!doctype html>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Stork Live with Vapi</title>
+<style>
+  body { background: #0f1115; color: #e6e6e6; font: 15px system-ui; margin: 24px; max-width: 560px }
+  canvas { width: min(512px, 92vw); aspect-ratio: 1; border-radius: 12px; display: block; background: #000 }
+  button { margin: 12px 8px 0 0; padding: 9px 16px; font-size: 15px; border-radius: 8px; border: 1px solid #333; background: #1b1f27; color: #e6e6e6 }
+  button:disabled { opacity: .5 }
+  #status { margin-top: 12px; color: #9aa }
+</style>
+<canvas id="face"></canvas>
+<button id="start" disabled>Start talking</button><button id="stop" disabled>Stop</button>
+<div id="status">Loading the avatar…</div>
+<script type="module">
+import { StorkLive } from 'https://cdn.jsdelivr.net/npm/stork-live@0.2/src/stork-live.js'
+import Vapi from 'https://esm.sh/@vapi-ai/web@3'
+
+// Both are from the Vapi dashboard. The public key is made to sit in a page; never put a private key here.
+// For a quick try they can also be passed in the address: ?key=…&assistant=…
+const q = new URLSearchParams(location.search)
+const VAPI_PUBLIC_KEY = q.get('key') || 'YOUR_VAPI_PUBLIC_KEY'
+const VAPI_ASSISTANT_ID = q.get('assistant') || 'YOUR_ASSISTANT_ID'
+
+const $ = (id) => document.getElementById(id), say = (text) => { $('status').textContent = text }
+let live, vapi
+
+try {
+  // 'a' is a free face. On your own machine no site key is needed; on a live site add siteKey: 'pk_stork_…' (free)
+  live = await StorkLive.mount($('face'), { avatar: 'a' })
+  $('start').disabled = false; say('Ready. She idles until the assistant speaks.')
+} catch (e) { say('Avatar: ' + (e.message || e)) }
+
+// Vapi plays the assistant's voice through an <audio> element of its own and hands it over in the "audio" event.
+// Silence that element and give its stream to the avatar, which plays the voice itself, in step with the lips.
+const faceTheVoice = (player) => { player.muted = true; live.speak(player.srcObject) }
+
+$('start').onclick = async () => {
+  $('start').disabled = true
+  try {
+    // browsers only start sound after a click, so open the audio context here
+    const AC = window.AudioContext || window.webkitAudioContext
+    live.ctx = live.ctx || new AC(); live.ctx.resume()
+
+    vapi = new Vapi(VAPI_PUBLIC_KEY)
+    vapi.on('audio', faceTheVoice)
+    vapi.on('call-start', () => { $('stop').disabled = false; say('Connected. Talk to her.') })
+    vapi.on('call-end', () => hangUp('Call ended.'))
+    vapi.on('error', (e) => hangUp('Vapi error: ' + (e?.error?.message || e?.message || JSON.stringify(e).slice(0, 200))))
+    say('Calling…')
+    await vapi.start(VAPI_ASSISTANT_ID)
+  } catch (e) { hangUp('Error: ' + (e.message || e)) }
+}
+
+const hangUp = (text) => {
+  const v = vapi; vapi = null
+  if (v) v.stop()
+  live.stop(); $('start').disabled = false; $('stop').disabled = true; say(text)
+}
+$('stop').onclick = () => hangUp('Stopped.')
+
+window.storkTest = { live, faceTheVoice }   // used by the example's own check; harmless to leave
+</script>
