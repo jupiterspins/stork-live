@@ -15,7 +15,7 @@ The plugin tells the frontend which avatar to draw, through the `stork.avatar` a
 ## Installation
 
 ```bash
-pip install "livekit-plugins-stork @ git+https://github.com/jupiterspins/stork-live#subdirectory=integrations/livekit"
+pip install livekit-plugins-stork
 ```
 
 ## Usage
