@@ -10,7 +10,7 @@ A native port of the [Stork Live](https://www.stork.ai/live) avatar renderer: th
 
 ```kotlin
 dependencies {
-    implementation("ai.stork:storklive:0.2.1")      // Maven Central
+    implementation("ai.stork:storklive:0.2.2")      // Maven Central
 }
 ```
 
@@ -41,6 +41,8 @@ face.appendAudio(samples, 24000)           // the first piece starts her speakin
 face.stop()                                // when the turn is over
 ```
 
+While sound is heard she moves her head like a speaker. Between sentences, and in the pauses of a voice agent's stream, the head sways slowly (`StorkLiveIdle.NATURAL`, the default) or holds still and only breathes and blinks: `face.idle = StorkLiveIdle.STILL`, at any time. `StorkLiveIdle.TRACK` keeps the speaking movement all the time, as before 0.2.2.
+
 Call `face.onResume()` / `face.onPause()` from your activity (it is a `GLSurfaceView`), and `face.destroy()` when done. `face.stats` reports frames drawn and skipped, processor and graphics-chip time per frame (mean and 95th percentile), lip frames drawn and late, and the lip model's cost. `face.tightQuads = true` before `load()` turns on the faster quads described below.
 
 The app needs the `INTERNET` permission to download avatars (the library's manifest asks for it). Avatar files: the free library is the npm package [`stork-live-avatars`](https://www.npmjs.com/package/stork-live-avatars), served by jsDelivr; a downloaded avatar is kept in the app's cache folder.
@@ -62,7 +64,7 @@ To see what was sent and answered in a release build: `adb shell setprop log.tag
 - `AvatarRig` + `DrawOrder` are the processor's part of `GpuAvatar.frame` in `src/gpu.js` and of `src/order.js`: the face mesh from the controls, the triangle frames, the small network's 24 blend weights, one depth per Gaussian with the exact-depth step, and the 16-bit counting sort. Sums are kept in doubles and stored as 32-bit floats, as JavaScript does with `Float32Array`, so the numbers handed to the graphics chip are the web client's.
 - `AvatarRenderer` is the OpenGL ES 3.0 part, pass for pass: mix the stored offsets into a 16-bit float texture, place/project/blend every Gaussian into a 16-bit float picture, copy to an 8-bit 512x512 picture. **The GLSL is the web client's, character for character** (`Shaders.kt`); one pass is added that scales the finished picture to the view (a browser does that for a canvas). The draw order is worked out on a background thread and a frame is drawn with the newest order that has arrived (measured: always the one made from the frame before), as the web client does with its worker.
 - **The mark.** An avatar file that carries `wm_pill_png`, `wm_bird_png` and `wm_meta` (every free library face) is always drawn with the "Powered by stork.ai" lockup and the bird's 26-second round, a port of `setWatermark` / `_wmDraw`, drawn with `android.graphics.Canvas`. There is no option to turn it off. A file without those entries shows none. In `StorkLiveView` the lockup is a link, as on the web.
-- `IdleDriver` is the per-frame part of `_tick` in `src/stork-live.js`: the 25-a-second clock, the blink schedule, the head track and resting mouth from the idle assets, the translation table of faces other than the first (`_retarget`).
+- `IdleDriver` is the per-frame part of `_tick` in `src/stork-live.js`: the 25-a-second clock, the blink schedule, the head movement of `_headPose` (the head track while sound is heard, a slow sway or stillness while silent) and resting mouth from the idle assets, the translation table of faces other than the first (`_retarget`).
 - `LipModel` is `src/local-motion.js`: log-mel front end (512-point FFT, 80 bands, 10 ms hop), two convolutions, two GRU layers, the output head and gains, with the same streaming bookkeeping, so it takes pieces of any size. `LocalMotion` adds the silence gate. Plain Kotlin arithmetic, no ML runtime. Nothing leaves the device.
 - **Speaking.** `speak`, `appendAudio` and `stop` follow `speak` in `src/stork-live.js` with `AudioTrack` for Web Audio: the sound is resampled to 16 kHz (`Resampler`, a windowed-sinc filter), goes to the model at once and to the loudspeaker `delay` = 0.215 s later (that much silence is written ahead of the first sample), and video frame f is due when the listener hears stream time (f - 1) / 25. "What the listener hears now" is read from the AudioTrack's own clock (`getTimestamp`), so the phone's output latency is accounted for, and a stream that stalls stalls the lips with it.
 - `StorkLiveView` is a `GLSurfaceView`: it draws only when the 25-a-second clock moves on (a `Choreographer` callback asks for a frame), rebuilds its textures when the graphics context is lost (written, not yet exercised), and keeps statistics.
@@ -81,7 +83,7 @@ To see what was sent and answered in a release build: `adb shell setprop log.tag
 - No audio focus handling, no reaction to a headset being unplugged.
 - The avatar's whole file (13.7 MB) stays in memory while the view lives, so that the textures can be rebuilt after the graphics context is lost.
 - The mark's bird is drawn by `android.graphics` where the web uses a 2D canvas: same place, size, angle and timing, but its outline is smoothed slightly differently (see the numbers). The bird's drop shadow while flying is built by hand (a blurred copy of its alpha).
-- Version 0.1.0 is on Maven Central (released 2 December 2026, and installed from there into a fresh project). Version 0.2.0 added the site key and counted sessions (3 December 2026). Version 0.2.1 fixes a crash on start when the avatar file is already cached and the surface is not up yet; use it instead of 0.2.0.
+- Version 0.1.0 is on Maven Central (released 2 December 2026, and installed from there into a fresh project). Version 0.2.0 added the site key and counted sessions (3 December 2026). Version 0.2.1 fixes a crash on start when the avatar file is already cached and the surface is not up yet. Version 0.2.2 (18 December 2026) moves the head like a speaker only while sound is heard, and sways slowly or holds still between sentences (`idle`).
 
 ## Build
 
@@ -102,7 +104,7 @@ To use the library from another project, include the `storklive` folder as a mod
 
 ## The public interface
 
-The module is compiled in Kotlin's explicit-API mode. Public: `StorkLiveView` (with `siteKey`) and `StorkLiveStats`; `AvatarPack` (and `AvatarPackException`) for loading an avatar yourself; `AvatarRenderer` with `OffscreenGl` for drawing pictures without a view; `LipModel`, `LocalMotion` and `LipFrames` for the mouth controls alone; `readWav`. Everything else (`AvatarRig`, `DrawOrder`, `IdleDriver`, `Resampler`, the shaders, the mark and the band, the audio session, the counted session) is `internal`.
+The module is compiled in Kotlin's explicit-API mode. Public: `StorkLiveView` (with `siteKey` and `idle`), `StorkLiveIdle` and `StorkLiveStats`; `AvatarPack` (and `AvatarPackException`) for loading an avatar yourself; `AvatarRenderer` with `OffscreenGl` for drawing pictures without a view; `LipModel`, `LocalMotion` and `LipFrames` for the mouth controls alone; `readWav`. Everything else (`AvatarRig`, `DrawOrder`, `IdleDriver`, `Resampler`, the shaders, the mark and the band, the audio session, the counted session) is `internal`.
 
 ## Publishing
 
@@ -218,4 +220,4 @@ Nothing else changes. On the Pixel 6 Pro the pictures are byte-identical and the
 ./gradlew test
 ```
 
-`AvatarPackTest`: each encoding against values worked out by hand from `src/pack.js`'s formulas, refusal of a newer format and of broken files, and a real library face (read from `$STORKLIVE_AVATARS`, or a `stork-live-avatars` folder next to this repository; skipped without it). `LipModelTest`: the JavaScript track, piece-size independence, the delay rule, the resampler. `SessionTest`: counted sessions against a small server on the same machine: the exact fields sent, no `Origin`, the band's rules (at once without a key, when the server says so, never in a debug build), usage only with a session and only when the total grew, and that failures are silent.
+`AvatarPackTest`: each encoding against values worked out by hand from `src/pack.js`'s formulas, refusal of a newer format and of broken files, and a real library face (read from `$STORKLIVE_AVATARS`, or a `stork-live-avatars` folder next to this repository; skipped without it). `LipModelTest`: the JavaScript track, piece-size independence, the delay rule, the resampler. `IdleDriverTest`: the head while silent (natural, still, the old track) and while sound is heard, and no jump at the switches. `SessionTest`: counted sessions against a small server on the same machine: the exact fields sent, no `Origin`, the band's rules (at once without a key, when the server says so, never in a debug build), usage only with a session and only when the total grew, and that failures are silent.

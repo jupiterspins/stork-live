@@ -67,6 +67,14 @@ public class StorkLiveView @JvmOverloads constructor(context: Context, attrs: At
     @Volatile public var tightQuads: Boolean = true
 
     /**
+     * How the head moves while she is silent: [StorkLiveIdle.NATURAL] (default, a slow small sway), [StorkLiveIdle.STILL] (only breathing
+     * and blinks) or [StorkLiveIdle.TRACK] (the speaking movement all the time, as before 0.2.2). While sound is heard she moves like a
+     * speaker in every mode. Can be changed at any time.
+     */
+    public var idle: StorkLiveIdle = StorkLiveIdle.NATURAL
+        set(v) { field = v; idleDriver?.idle = v }
+
+    /**
      * Your site key. It is free: sign in at https://www.stork.ai/dashboard/live, add your app's identifier (its package name), and set
      * the key here before load(). Stork Live is free for any number of sessions, and each session is counted; the dashboard shows them.
      * Not needed in a debug build (a debuggable app). A release build without a key still works and shows a small band asking for one.
@@ -85,7 +93,7 @@ public class StorkLiveView @JvmOverloads constructor(context: Context, attrs: At
 
     // drawing thread only
     private var renderer: AvatarRenderer? = null
-    private var idle: IdleDriver? = null
+    @Volatile private var idleDriver: IdleDriver? = null
     private var t0 = 0L; private var shown = -1
     private var viewW = 0; private var viewH = 0
     @Volatile private var markLink: FloatArray? = null
@@ -165,7 +173,7 @@ public class StorkLiveView @JvmOverloads constructor(context: Context, attrs: At
             builtGen = gen
             renderer?.release(); renderer = null
             val r = AvatarRenderer(p, tightQuads = tightQuads)
-            idle = idle ?: IdleDriver(p, idlePack!!, r.rig.km)
+            idleDriver = idleDriver ?: IdleDriver(p, idlePack!!, r.rig.km).also { it.idle = idle }
             r.onGpuTime = { ms -> synchronized(statLock) { gpuT.add(ms); val c = pendingCpu.removeFirstOrNull(); if (c != null) both.add(c + ms) } }
             markLink = r.markLink; pictureSize = r.size
             // a new load is a new session, and its band (if any) is decided afresh; a rebuilt context keeps the band it had
@@ -297,7 +305,7 @@ public class StorkLiveView @JvmOverloads constructor(context: Context, attrs: At
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) { viewW = width; viewH = height }
 
     override fun onDrawFrame(gl: GL10?) {
-        val r = renderer; val id = idle
+        val r = renderer; val id = idleDriver
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0); GLES30.glViewport(0, 0, viewW, viewH); GLES30.glDisable(GLES30.GL_SCISSOR_TEST)
         GLES30.glClearColor(0f, 0f, 0f, 1f); GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
         if (r == null || id == null) return
@@ -305,16 +313,16 @@ public class StorkLiveView @JvmOverloads constructor(context: Context, attrs: At
         if (i != shown) {
             val skipped = if (shown >= 0) i - shown - 1 else 0; shown = i
             // mouth: the speech frame due now if it has arrived, else ease back to rest
-            val sp = speech; var mouth: FloatArray? = null
+            val sp = speech; var mouth: FloatArray? = null; var heard = false
             if (sp != null) {
-                mouth = sp.mouth(now)
+                mouth = sp.mouth(now); heard = sp.soundHeard(now)
                 // counted as the web client counts: every video frame of the 25 a second during which she is speaking (frames this phone had to skip included)
                 if (sp.due) { spokenFrames.addAndGet(if (wasSpeaking) (1 + skipped).coerceIn(1, 25).toLong() else 1L); wasSpeaking = true } else wasSpeaking = false
                 synchronized(statLock) { lipDrawn = sp.drawn; lipLate = sp.late; lipMsPerSecond = sp.modelMsPerSecond }
                 if (sp.ended(now) && speech === sp) { speech = null; closeSession(sp) }
             }
             if (sp == null) wasSpeaking = false
-            id.tick(i, mouth)
+            id.tick(i, mouth, heard)
             val ms = try { r.frame(id.bs, id.pose) } catch (e: Throwable) { renderer = null; main.post { onError?.invoke(e) }; return }
             val done = System.nanoTime()
             synchronized(statLock) {

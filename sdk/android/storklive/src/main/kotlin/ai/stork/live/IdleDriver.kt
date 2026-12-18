@@ -1,10 +1,23 @@
-// What keeps the avatar alive before, between and after speech: the resting mouth, blinks, and a looping track of real head movement.
-// A port of the per-frame part of `_tick` in src/stork-live.js. One call to `tick` is one video frame (25 a second).
+// What keeps the avatar alive before, between and after speech: the resting mouth, blinks, and the head movement.
+// A port of the per-frame part of `_tick` and of `_headPose` in src/stork-live.js. One call to `tick` is one video frame (25 a second).
 package ai.stork.live
 
+import kotlin.math.PI
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/** How the head moves while the avatar is silent. While sound is heard she moves like a speaker in every mode. */
+public enum class StorkLiveIdle {
+    /** A slow, small sway and breathing (the default). */
+    NATURAL,
+    /** The head holds still; she only breathes and blinks. */
+    STILL,
+    /** The speaking head movement all the time, as before 0.2.2. */
+    TRACK,
+}
 
 internal class IdleDriver(avatar: AvatarPack, idle: AvatarPack, mouthControls: Int = 16, private val random: () -> Double = { Math.random() }) {
     companion object { const val FPS = 25.0 }
@@ -27,6 +40,14 @@ internal class IdleDriver(avatar: AvatarPack, idle: AvatarPack, mouthControls: I
     val bs: FloatArray
     /** the 7 head-pose numbers of the frame last made */
     val pose = FloatArray(7)
+    /** How the head moves while she is silent. */
+    @Volatile var idle: StorkLiveIdle = StorkLiveIdle.NATURAL
+    // The track in idle.bin is a presenter's real head movement while TALKING. Played while the avatar is silent it looks like a person
+    // speaking with the mouth shut, so it is used only while sound is heard; between sentences the head settles on the track's average pose.
+    private val headMean = DoubleArray(7); private val headSd = DoubleArray(7)
+    private val swayK = IntArray(21); private val swayW = DoubleArray(21); private val swayPh = DoubleArray(21)
+    private val p = DoubleArray(7)
+    var talk = 0.0; private set
 
     init {
         ke = eyeOpen.size
@@ -37,6 +58,11 @@ internal class IdleDriver(avatar: AvatarPack, idle: AvatarPack, mouthControls: I
         } else { rtW = null; rtPm = null; rtGain = null; rtMean = null }
         lastMouth = rest.copyOf(km); bs = FloatArray(km + ke)
         headI = floor(random() * (nHead - 600)).toInt(); if (headI < 0 || headI >= nHead) headI = 0
+        for (i in 0 until nHead) for (k in 0 until 7) headMean[k] += head[i * 7 + k].toDouble() / nHead
+        for (i in 0 until nHead) for (k in 0 until 7) { val d = head[i * 7 + k] - headMean[k]; headSd[k] += d * d / nHead }
+        for (k in 0 until 7) headSd[k] = sqrt(headSd[k])
+        // slow sway: per channel, three sines with periods of 6 to 23 seconds and random phases
+        for (k in 0 until 7) for (j in 0 until 3) { val n = k * 3 + j; swayK[n] = k; swayW[n] = 2 * PI / (6 + random() * 17) / FPS; swayPh[n] = random() * 6.3 }
     }
 
     /** The resting mouth (this avatar's controls). */
@@ -49,17 +75,35 @@ internal class IdleDriver(avatar: AvatarPack, idle: AvatarPack, mouthControls: I
         return o
     }
 
-    /** Frame number `i` since the avatar started. `mouth`: the speech frame due now (the first presenter's mouth controls), or null when there is none. Fills [bs] and [pose]. */
-    fun tick(i: Int, mouth: FloatArray?) {
+    /**
+     * Frame number `i` since the avatar started. `mouth`: the speech frame due now (the first presenter's mouth controls), or null when there is none.
+     * `heard`: sound is being heard now (held 0.6 s over short pauses by the caller). Fills [bs] and [pose].
+     */
+    fun tick(i: Int, mouth: FloatArray?, heard: Boolean = false) {
         // mouth: the speech frame due now if it has arrived, else ease back to rest
         if (mouth != null && mouth.size >= km) { lastMouth = retarget(mouth); blend = min(1.0, blend + 0.34) } else blend = max(0.0, blend - 0.2)
         for (j in 0 until km) bs[j] = (rest[j] + blend * (lastMouth[j].toDouble() - rest[j])).toFloat()
         // eyes: a blink is four frames (closing, closed, opening, nearly open), every 2.5 to 5 seconds
         val b = i - nextBlink; val w = if (b in 0..3) BLINK[b] else 0.0; if (b >= 4) nextBlink = i + 62 + floor(random() * 63).toInt()
         for (k in 0 until ke) bs[km + k] = (eyeOpen[k] + w * (eyeClosed[k].toDouble() - eyeOpen[k])).toFloat()
-        // head: a looping track of real head movement
+        // head: a looping track of real head movement while talking; a slow sway or stillness while silent
         headI = if (headI + 1 < nHead) headI + 1 else min(50, nHead - 1)
-        System.arraycopy(head, headI * 7, pose, 0, 7)
+        headPose(i, heard)
+    }
+
+    private fun headPose(i: Int, heard: Boolean) {
+        val o = headI * 7; val mode = idle
+        if (mode == StorkLiveIdle.TRACK) { System.arraycopy(head, o, pose, 0, 7); return }
+        val target = if (heard) 1.0 else 0.0
+        talk += (target - talk) * (if (heard) 0.07 else 0.035)                 // about 0.6 s into talking, 1.2 s back to listening
+        val t = talk * talk * (3 - 2 * talk)                                   // eased
+        // breathing: about 15 breaths a minute, a fraction of a degree of pitch and a little rise
+        val br = sin(2 * PI * 0.25 * i / FPS)
+        val still = mode == StorkLiveIdle.STILL; val amp = if (still) 0.0 else 0.18   // sway at 18% of the talking movement
+        for (k in 0 until 7) p[k] = headMean[k]
+        if (amp > 0) for (n in 0 until 21) p[swayK[n]] += amp * headSd[swayK[n]] * 0.8 * sin(swayW[n] * i + swayPh[n])
+        p[0] += br * 0.012 * (if (still) 0.6 else 1.0); p[4] += br * 0.006 * (if (still) 0.6 else 1.0)
+        for (k in 0 until 7) pose[k] = (p[k] + t * (head[o + k] - p[k])).toFloat()
     }
 
     private val BLINK = doubleArrayOf(0.55, 1.0, 0.75, 0.25)

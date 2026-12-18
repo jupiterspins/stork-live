@@ -17,9 +17,14 @@ import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 internal class SpeechSession(private val motion: LocalMotion, private val lips: ExecutorService, volume: Float, delaySeconds: Double?) {
-    companion object { const val RATE = LipModel.SAMPLE_RATE; const val FPS = 25.0; private val END = FloatArray(0) }
+    companion object {
+        const val RATE = LipModel.SAMPLE_RATE; const val FPS = 25.0; private val END = FloatArray(0)
+        /** Loudness above which a piece of sound counts as speech, and how long that holds over a pause. */
+        const val SPEECH_LEVEL = 0.012; const val SPEECH_HOLD = 0.6
+    }
 
     /** Seconds the sound is held back. */
     val delay: Double = delaySeconds ?: motion.delay
@@ -44,6 +49,9 @@ internal class SpeechSession(private val motion: LocalMotion, private val lips: 
     var late = 0; private set
     /** the number of the speech frame handed out last (-1: none yet) */
     @Volatile var lastFrame = -1; private set
+    // loudness of what is queued, by 16 kHz stream position (head movement follows real speech, not an open stream); guarded by `lock`
+    private var levelAt = LongArray(256); private var levelRms = DoubleArray(256); private var levelN = 0; private var levelRead = 0
+    private var heardUntil = Double.NEGATIVE_INFINITY
     /** true when the last call of [mouth] fell inside the speech (its first sample is about to be heard, or has been): what the usage count goes by */
     @Volatile var due = false; private set
 
@@ -86,7 +94,16 @@ internal class SpeechSession(private val motion: LocalMotion, private val lips: 
             val r = resampler?.takeIf { it.inRate == sampleRate } ?: Resampler(sampleRate, RATE).also { resampler = it }
             p16 = r.push(pcm); if (p16.isEmpty()) return
         }
-        synchronized(lock) { heard += p16.size }
+        synchronized(lock) {
+            var o = 0
+            while (o < p16.size) {
+                val n = min(1024, p16.size - o); var ss = 0.0
+                for (k in o until o + n) ss += p16[k].toDouble() * p16[k]
+                if (levelN == levelAt.size) { levelAt = levelAt.copyOf(levelN * 2); levelRms = levelRms.copyOf(levelN * 2) }
+                levelAt[levelN] = heard + o; levelRms[levelN] = sqrt(ss / n); levelN++; o += n
+            }
+            heard += p16.size
+        }
         if (!started) { started = true; playStartNs = System.nanoTime(); track.play(); writer.start() }
         queue.put(p16)
         feed(p16)
@@ -125,6 +142,26 @@ internal class SpeechSession(private val motion: LocalMotion, private val lips: 
         val pos = if (haveAnchor) anchorFrames + (nowNs - anchorNs) * 1e-9 * RATE else (nowNs - playStartNs) * 1e-9 * RATE - 0.06 * RATE
         // the clock cannot be ahead of what was handed over (a live stream that stalls); after the end of a file it runs on from the last reading
         return ((if (allWritten) pos else min(pos, written.toDouble())) - lead) / RATE
+    }
+
+    /**
+     * Whether sound is being heard at `nowNs`: some block louder than [SPEECH_LEVEL] was heard less than [SPEECH_HOLD] seconds ago
+     * (the web client's numbers). Drawing thread.
+     */
+    fun soundHeard(nowNs: Long): Boolean {
+        if (!active || !started) return false
+        val pos = heardSeconds(nowNs)
+        synchronized(lock) {
+            while (levelRead < levelN && levelAt[levelRead].toDouble() / RATE <= pos) {
+                if (levelRms[levelRead] > SPEECH_LEVEL) heardUntil = pos + SPEECH_HOLD
+                levelRead++
+            }
+            if (levelRead > 4096) {
+                System.arraycopy(levelAt, levelRead, levelAt, 0, levelN - levelRead); System.arraycopy(levelRms, levelRead, levelRms, 0, levelN - levelRead)
+                levelN -= levelRead; levelRead = 0
+            }
+        }
+        return pos < heardUntil
     }
 
     /** True once a finite stream has been heard to its end plus 0.4 s (when the web client stops by itself). */
