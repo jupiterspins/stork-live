@@ -122,6 +122,10 @@ public final class StorkLiveView: MTKView {
     private var driver: IdleDriver?
     private var t0 = 0.0, shown = -1
     private var pendingMouth: [Float]?
+    private var mouthGivenUntil = -Double.infinity       // setMouth counts as speech for the head, held as long as heard sound is
+    /// How the head moves while she is silent: `.natural` (default, a slow small sway), `.still` (only breathing and blinks) or `.track`
+    /// (the speaking movement all the time, as before 0.2.1). While sound is heard she moves like a speaker in every mode. Can be changed at any time.
+    public var idle: StorkLiveIdle = .natural { didSet { driver?.idle = idle } }
     private var collector = StatsCollector()
     private var snapshots: [(CGImage?) -> Void] = []
     private var speech: SpeechSession?
@@ -221,7 +225,7 @@ public final class StorkLiveView: MTKView {
     }
 
     private func start(_ r: AvatarRenderer, _ pack: AvatarPack, face: String) throws {
-        let d = try IdleDriver(avatar: pack, idle: try IdleDriver.bundledIdle(), mouthControls: r.mouthControls)
+        var d = try IdleDriver(avatar: pack, idle: try IdleDriver.bundledIdle(), mouthControls: r.mouthControls); d.idle = idle
         sayUsage(last: true)                             // the avatar that was on screen until now
         renderer = r; driver = d; collector = StatsCollector()
         t0 = CACurrentMediaTime(); shown = -1; pendingMouth = nil
@@ -348,7 +352,10 @@ public final class StorkLiveView: MTKView {
         guard i != shown, let drawable = currentDrawable else { return }
         shown = i
         // mouth: the speech frame due now if it has arrived (else whatever setMouth gave), else ease back to rest
-        let f = driver!.tick(i, mouth: speech?.mouth(at: now) ?? pendingMouth); pendingMouth = nil
+        let spoken = speech?.mouth(at: now)
+        if spoken == nil, pendingMouth != nil { mouthGivenUntil = now + SpeechSession.speechHold }
+        let heard = (speech?.heard(at: now) ?? false) || now < mouthGivenUntil
+        let f = driver!.tick(i, mouth: spoken ?? pendingMouth, heard: heard); pendingMouth = nil
         let takers = snapshots; snapshots = []
         let c = collector, w = drawable.texture.width, h = drawable.texture.height
         let tap = onFrame, frameTime = t0 + Double(i) / IdleDriver.fps
@@ -401,14 +408,17 @@ import SwiftUI
 public struct StorkLiveAvatarView {
     public let avatar: String
     public var siteKey: String?
+    /// How the head moves while she is silent (see `StorkLiveView.idle`).
+    public var idle: StorkLiveIdle
     public var onView: ((StorkLiveView) -> Void)?
-    public init(avatar: String, siteKey: String? = nil, onView: ((StorkLiveView) -> Void)? = nil) { self.avatar = avatar; self.siteKey = siteKey; self.onView = onView }
+    public init(avatar: String, siteKey: String? = nil, idle: StorkLiveIdle = .natural, onView: ((StorkLiveView) -> Void)? = nil) { self.avatar = avatar; self.siteKey = siteKey; self.idle = idle; self.onView = onView }
 
     public final class Coordinator { var avatar = "" }
     public func makeCoordinator() -> Coordinator { Coordinator() }
-    private func make(_ c: Coordinator) -> StorkLiveView { c.avatar = avatar; let v = StorkLiveView(avatar: avatar, siteKey: siteKey); onView?(v); return v }
+    private func make(_ c: Coordinator) -> StorkLiveView { c.avatar = avatar; let v = StorkLiveView(avatar: avatar, siteKey: siteKey); v.idle = idle; onView?(v); return v }
     private func update(_ v: StorkLiveView, _ c: Coordinator) {
         v.siteKey = siteKey                              // used by the next avatar that loads
+        if v.idle != idle { v.idle = idle }
         if c.avatar != avatar { c.avatar = avatar; v.load(avatar: avatar) }
     }
 }

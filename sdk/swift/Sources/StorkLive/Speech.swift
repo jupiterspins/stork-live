@@ -54,6 +54,11 @@ final class SpeechSession {
     private var fed = 0                               // 16 kHz samples given to the model (sound and silence)
     private var firstAppend = 0.0, firstLip: Double? = nil
     private var closedAt = CACurrentMediaTime()
+    // loudness of what is queued, stamped with the time the listener hears it (head movement follows real speech, not an open stream)
+    private var levels: [(at: Double, rms: Double)] = [], levelsRead = 0
+    private var heardUntil = -Double.infinity
+    /// Loudness above which a piece of sound counts as speech, and how long that holds over a pause (the web client's numbers).
+    static let speechLevel = 0.012, speechHold = 0.6
     // counters of the newest reply
     private(set) var drawn = 0, late = 0, audioSeconds = 0.0
     private(set) var replies = 0
@@ -107,6 +112,12 @@ final class SpeechSession {
         buffer.frameLength = AVAudioFrameCount(pcm.count)
         pcm.withUnsafeBufferPointer { buffer.floatChannelData![0].update(from: $0.baseAddress!, count: pcm.count) }
         player.scheduleBuffer(buffer, completionHandler: nil)
+        var o = 0
+        while o < pcm.count {
+            let n = min(1024, pcm.count - o); var ss = 0.0
+            for k in o..<(o + n) { ss += Double(pcm[k]) * Double(pcm[k]) }
+            levels.append((tPlay + at + Double(o) / rate, (ss / Double(n)).squareRoot())); o += n
+        }
         queued = at + Double(pcm.count) / rate
         let p16 = rate == LipModel.sampleRate ? pcm : try resample(pcm, rate)
         // the model's count follows the time line exactly, whatever the resampler holds back or lets go
@@ -145,9 +156,20 @@ final class SpeechSession {
         player.play(at: AVAudioTime(hostTime: AVAudioTime.hostTime(forSeconds: tStart)))
     }
 
+    /// Whether sound is being heard at `now`: some block above `speechLevel` was heard less than `speechHold` seconds ago. False when no reply is open.
+    func heard(at now: Double) -> Bool {
+        guard isOpen else { return false }
+        while levelsRead < levels.count, levels[levelsRead].at <= now {
+            if levels[levelsRead].rms > SpeechSession.speechLevel { heardUntil = now + SpeechSession.speechHold }
+            levelsRead += 1
+        }
+        if levelsRead > 4096 { levels.removeFirst(levelsRead); levelsRead = 0 }
+        return now < heardUntil
+    }
+
     private func close() {
         guard isOpen else { return }
-        isOpen = false; closedAt = CACurrentMediaTime()
+        isOpen = false; closedAt = CACurrentMediaTime(); levels = []; levelsRead = 0; heardUntil = -Double.infinity
         player.stop()                                                               // drops whatever is still queued
         lock.lock(); generation += 1; frames = [:]; lock.unlock()                    // and whatever the model was still working on
     }

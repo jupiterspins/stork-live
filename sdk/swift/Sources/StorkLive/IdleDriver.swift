@@ -1,6 +1,16 @@
-// What keeps the avatar alive before, between and after speech: the resting mouth, blinks, and a looping track of real head movement.
-// A port of the per-frame part of `_tick` in src/stork-live.js. One call to `tick` is one video frame (25 a second).
+// What keeps the avatar alive before, between and after speech: the resting mouth, blinks, and the head movement.
+// A port of the per-frame part of `_tick` and of `_headPose` in src/stork-live.js. One call to `tick` is one video frame (25 a second).
 import Foundation
+
+/// How the head moves while the avatar is silent. While sound is heard she moves like a speaker in every mode.
+public enum StorkLiveIdle: String, Sendable, CaseIterable {
+    /// A slow, small sway and breathing (the default).
+    case natural
+    /// The head holds still; she only breathes and blinks.
+    case still
+    /// The speaking head movement all the time, as before 0.2.1.
+    case track
+}
 
 struct IdleDriver {
     static let fps = 25.0
@@ -12,6 +22,13 @@ struct IdleDriver {
     private var blend = 0.0, lastMouth: [Float], nextBlink = 40, headI: Int
     private var random: () -> Double
     private(set) var bs: [Float]
+    /// How the head moves while she is silent.
+    var idle: StorkLiveIdle = .natural
+    // The track in idle.bin is a presenter's real head movement while TALKING. Played while the avatar is silent it looks like a person
+    // speaking with the mouth shut, so it is used only while sound is heard; between sentences the head settles on the track's average pose.
+    private var headMean = [Double](repeating: 0, count: 7), headSd = [Double](repeating: 0, count: 7)
+    private var sway: [(k: Int, w: Double, ph: Double)] = []
+    private(set) var talk = 0.0
 
     /// The idle assets that ship with the package (assets/idle.json + idle.bin of the web client).
     static func bundledIdle() throws -> AvatarPack {
@@ -37,6 +54,11 @@ struct IdleDriver {
         bs = [Float](repeating: 0, count: KM + KE)
         self.random = random
         headI = Int((random() * Double(nHead - 600)).rounded(.down)); if headI < 0 || headI >= nHead { headI = 0 }
+        for i in 0..<nHead { for k in 0..<7 { headMean[k] += Double(head[i * 7 + k]) / Double(nHead) } }
+        for i in 0..<nHead { for k in 0..<7 { headSd[k] += pow(Double(head[i * 7 + k]) - headMean[k], 2) / Double(nHead) } }
+        for k in 0..<7 { headSd[k] = headSd[k].squareRoot() }
+        // slow sway: per channel, three sines with periods of 6 to 23 seconds and random phases
+        for k in 0..<7 { for _ in 0..<3 { sway.append((k, 2 * Double.pi / (6 + random() * 17) / IdleDriver.fps, random() * 6.3)) } }
     }
 
     /// First presenter's mouth controls -> this avatar's.
@@ -51,8 +73,8 @@ struct IdleDriver {
     }
 
     /// Frame number `i` since the avatar started. `mouth`: the speech frame due now (the first presenter's mouth controls), or nil when there is none.
-    /// Returns the controls and the 7 head-pose numbers to draw.
-    mutating func tick(_ i: Int, mouth: [Float]?) -> (bs: [Float], pose: [Float]) {
+    /// `heard`: sound is being heard now (held 0.6 s over short pauses by the caller). Returns the controls and the 7 head-pose numbers to draw.
+    mutating func tick(_ i: Int, mouth: [Float]?, heard: Bool = false) -> (bs: [Float], pose: [Float]) {
         // mouth: the speech frame due now if it has arrived, else ease back to rest
         if let m = mouth, m.count >= KM { lastMouth = retarget(m); blend = min(1, blend + 0.34) } else { blend = max(0, blend - 0.2) }
         for j in 0..<KM { bs[j] = Float(Double(rest[j]) + blend * (Double(lastMouth[j]) - Double(rest[j]))) }
@@ -60,8 +82,25 @@ struct IdleDriver {
         let b = i - nextBlink, w = b >= 0 && b < 4 ? [0.55, 1, 0.75, 0.25][b] : 0.0
         if b >= 4 { nextBlink = i + 62 + Int((random() * 63).rounded(.down)) }
         for k in 0..<KE { bs[KM + k] = Float(Double(eyeOpen[k]) + w * (Double(eyeClosed[k]) - Double(eyeOpen[k]))) }
-        // head: a looping track of real head movement
+        // head: a looping track of real head movement while talking; a slow sway or stillness while silent
         headI = headI + 1 < nHead ? headI + 1 : min(50, nHead - 1)
-        return (bs, Array(head[(headI * 7)..<(headI * 7 + 7)]))
+        return (bs, headPose(i, heard: heard))
+    }
+
+    private mutating func headPose(_ i: Int, heard: Bool) -> [Float] {
+        let tr = head[(headI * 7)..<(headI * 7 + 7)]
+        if idle == .track { return Array(tr) }
+        let target = heard ? 1.0 : 0.0
+        talk += (target - talk) * (heard ? 0.07 : 0.035)                       // about 0.6 s into talking, 1.2 s back to listening
+        let t = talk * talk * (3 - 2 * talk)                                   // eased
+        // breathing: about 15 breaths a minute, a fraction of a degree of pitch and a little rise
+        let br = sin(2 * Double.pi * 0.25 * Double(i) / IdleDriver.fps)
+        let still = idle == .still, amp = still ? 0 : 0.18                     // sway at 18% of the talking movement
+        var p = headMean
+        if amp > 0 { for s in sway { p[s.k] += amp * headSd[s.k] * 0.8 * sin(s.w * Double(i) + s.ph) } }
+        p[0] += br * 0.012 * (still ? 0.6 : 1); p[4] += br * 0.006 * (still ? 0.6 : 1)
+        var out = [Float](repeating: 0, count: 7)
+        for k in 0..<7 { out[k] = Float(p[k] + t * (Double(tr[tr.startIndex + k]) - p[k])) }
+        return out
     }
 }

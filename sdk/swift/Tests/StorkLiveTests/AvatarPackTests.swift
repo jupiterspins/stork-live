@@ -152,6 +152,7 @@ final class AvatarPackTests: XCTestCase {
         let pack = try AvatarPack(base: try AvatarPackTests.avatarBase("a")), idle = try IdleDriver.bundledIdle()
         let rest = try idle.floats("rest"), open = try idle.floats("eye_open"), closed = try idle.floats("eye_closed"), head = try idle.floats("head")
         var d = try IdleDriver(avatar: pack, idle: idle, mouthControls: 16, random: { 0.5 })      // head starts at floor(0.5 * (2500 - 600)) = 950
+        d.idle = .track                                                                            // the head as before 0.2.1: the track itself
         var f = d.tick(0, mouth: nil)
         XCTAssertEqual(f.bs.count, 19); XCTAssertEqual(Array(f.bs[0..<16]), rest); XCTAssertEqual(Array(f.bs[16...]), open)
         XCTAssertEqual(f.pose, Array(head[(951 * 7)..<(952 * 7)]))
@@ -171,9 +172,42 @@ final class AvatarPackTests: XCTestCase {
         f = d.tick(140, mouth: nil); XCTAssertEqual(f.bs[0], rest[0])
         // the head track loops back to row 50
         var e = try IdleDriver(avatar: pack, idle: idle, mouthControls: 16, random: { 0.99999 })   // starts at 1899
+        e.idle = .track
         var last: [Float] = []
         for i in 0..<601 { last = e.tick(i, mouth: nil).pose }
         XCTAssertEqual(last, Array(head[(50 * 7)..<(51 * 7)]))
+    }
+
+    /// Silent: the head hardly moves ('natural' sways about a degree, 'still' only breathes); heard: it follows the talking track, as 'track' does.
+    func testIdleHeadWhileSilentAndWhileHeard() throws {
+        let pack = try AvatarPack(base: try AvatarPackTests.avatarBase("a")), idle = try IdleDriver.bundledIdle()
+        let deg = { (x: Float) -> Double in Double(x) / 5 * 180 / Double.pi }
+        func run(_ mode: StorkLiveIdle, heard: (Int) -> Bool, frames: Int = 500) throws -> (poses: [[Float]], track: [[Float]]) {
+            var seed = 0.123
+            let rnd = { () -> Double in seed = (seed * 9301 + 0.49297).truncatingRemainder(dividingBy: 1); return seed }
+            var d = try IdleDriver(avatar: pack, idle: idle, mouthControls: 16, random: rnd); d.idle = mode
+            var poses: [[Float]] = [], track: [[Float]] = []
+            seed = 0.123
+            var r = try IdleDriver(avatar: pack, idle: idle, mouthControls: 16, random: rnd); r.idle = .track   // same random stream, so the same track rows
+            for i in 0..<frames { poses.append(d.tick(i, mouth: nil, heard: heard(i)).pose); track.append(r.tick(i, mouth: nil).pose) }
+            return (poses, track)
+        }
+        func speed(_ p: [[Float]], _ range: Range<Int>) -> Double {      // degrees a second of the three rotation numbers
+            var s = 0.0; for i in range.dropFirst() { s += (0..<3).map { k in pow(deg(p[i][k]) - deg(p[i - 1][k]), 2) }.reduce(0, +).squareRoot() }
+            return s / Double(range.count - 1) * IdleDriver.fps
+        }
+        let silentTrack = try run(.track, heard: { _ in false }), silentNatural = try run(.natural, heard: { _ in false }), silentStill = try run(.still, heard: { _ in false })
+        let trackSpeed = speed(silentTrack.poses, 0..<500), naturalSpeed = speed(silentNatural.poses, 0..<500), stillSpeed = speed(silentStill.poses, 0..<500)
+        print("silent head speed, deg/s: track \(trackSpeed) natural \(naturalSpeed) still \(stillSpeed)")
+        XCTAssertGreaterThan(trackSpeed, 3)
+        XCTAssertLessThan(naturalSpeed, 1); XCTAssertLessThan(stillSpeed, naturalSpeed); XCTAssertLessThan(stillSpeed, 0.3)
+        // heard from frame 100 to 300: after the crossfade (about 0.6 s) the pose is the track's; 1.2 s after the sound stops it is calm again
+        let talk = try run(.natural, heard: { $0 >= 100 && $0 < 300 })
+        for i in 150..<300 { for k in 0..<7 { XCTAssertEqual(talk.poses[i][k], talk.track[i][k], accuracy: 0.02 * max(1, abs(talk.track[i][k]))) } }
+        XCTAssertLessThan(speed(talk.poses, 400..<500), 1)
+        // no jump bigger than the track's own largest step at the switches
+        var trackMax = 0.0; for i in 1..<500 { trackMax = max(trackMax, (0..<3).map { k in abs(deg(talk.track[i][k]) - deg(talk.track[i - 1][k])) }.max()!) }
+        for i in 90..<400 { let step = (0..<3).map { k in abs(deg(talk.poses[i][k]) - deg(talk.poses[i - 1][k])) }.max()!; XCTAssertLessThanOrEqual(step, trackMax + 0.5) }
     }
 
     func testLiveDrawingDoesNotWait() throws {
