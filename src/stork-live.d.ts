@@ -12,7 +12,12 @@ export interface MountOptions {
   delay?: number
   /** Address of the idle assets, when you host them yourself. */
   assets?: string
+  /** How the head moves while the avatar is silent. 'natural' (default): a slow, small sway and breathing.
+   *  'still': the head holds still and only breathes and blinks. 'track': the talking head movement at all times (before 0.2.1). */
+  idle?: IdleMode
 }
+
+export type IdleMode = 'natural' | 'still' | 'track'
 
 export class StorkLive {
   /** Loads the avatar and starts drawing. Resolves when the first frame is on screen. */
@@ -21,6 +26,8 @@ export class StorkLive {
   speak(source: SpeechSource, options?: { seconds?: number }): Promise<void>
   /** Stops speaking; the avatar goes back to idling. */
   stop(): void
+  /** Changes how the head moves while the avatar is silent; see `MountOptions.idle`. */
+  setIdle(mode: IdleMode): void
   /** Stops drawing and frees the worker. */
   destroy(): void
   /** The audio context in use. Set it to one you opened in a click handler before the first `speak`. */

@@ -53,6 +53,7 @@ export class StorkLive {
     this.rt = A.rt_W ? { W: A.rt_W.slice(), pm: A.rt_pred_mean.slice(), gain: A.rt_gain.slice(), mean: A.rt_mean.slice() } : null
     this.rest = (A.rt_rest || idle.rest).slice(); this.eyeOpen = (A.rt_eye_open || idle.eye_open).slice(); this.eyeClosed = (A.rt_eye_closed || idle.eye_closed).slice()
     this.KE = this.eyeOpen.length; this.head = idle.head; this.nHead = idle.__shape.head[0]
+    this._initHead(opts.idle)
     this.bytes = A.__bytes; const png = (v) => URL.createObjectURL(new Blob([v.slice()], { type: 'image/png' })), wm = A.wm_pill_png ? [png(A.wm_pill_png), png(A.wm_bird_png), A.wm_meta.slice()] : null; A = null
     // motion: { local: true | address } runs the small model in this page (nothing leaves the device); { server: 'wss://…' } asks a motion server
     const mo = opts.motion || { local: true }
@@ -93,6 +94,44 @@ export class StorkLive {
     } catch (e) {}
   }
 
+  // ---- head movement
+  // The track in idle.bin is a presenter's real head movement while TALKING. Played while the avatar is silent it looks like
+  // a person speaking with the mouth shut, so it is used only while sound is heard. Between sentences the head settles on the
+  // track's average pose and either sways slowly and breathes ('natural') or only breathes ('still'). 'track' keeps the old
+  // behaviour: the talking track at all times.
+  _initHead(mode) {
+    const N = this.nHead, H = this.head, mean = new Float32Array(7), sd = new Float32Array(7)
+    for (let i = 0; i < N; i++) for (let k = 0; k < 7; k++) mean[k] += H[i * 7 + k] / N
+    for (let i = 0; i < N; i++) for (let k = 0; k < 7; k++) sd[k] += (H[i * 7 + k] - mean[k]) ** 2 / N
+    for (let k = 0; k < 7; k++) sd[k] = Math.sqrt(sd[k])
+    this.headMean = mean; this.headSd = sd; this.pose = new Float32Array(7); this.talk = 0; this.heardUntil = -1
+    // slow sway: per channel, three sines with periods of 6 to 23 seconds and random phases
+    this.sway = []; for (let k = 0; k < 7; k++) for (let j = 0; j < 3; j++) this.sway.push({ k, w: 2 * Math.PI / (6 + Math.random() * 17) / FPS, ph: Math.random() * 6.3 })
+    this.setIdle(mode)
+  }
+
+  /** How the head moves while the avatar is silent: 'natural' (default), 'still' or 'track'. Can be changed at any time. */
+  setIdle(mode) { this.idleMode = mode === 'still' || mode === 'track' ? mode : 'natural' }
+
+  _headPose(i) {
+    const p = this.pose, mean = this.headMean, sd = this.headSd, tr = this.head.subarray(this.headI * 7, this.headI * 7 + 7)
+    if (this.idleMode === 'track') { p.set(tr); return p }
+    // heard: sound above the noise floor at the moment the listener hears it; held 0.6 s so short pauses inside a sentence stay "talking"
+    const sp = this.speaking, now = sp ? sp.ctx.currentTime : 0
+    if (sp && sp.levels) { while (sp.levels.length && sp.levels[0][0] <= now) { const [, rms] = sp.levels.shift(); if (rms > 0.012) this.heardUntil = now + 0.6 } }
+    const target = sp && now < this.heardUntil ? 1 : 0
+    this.talk += (target - this.talk) * (target ? 0.07 : 0.035)          // about 0.6 s into talking, 1.2 s back to listening
+    const t = this.talk * this.talk * (3 - 2 * this.talk)                // eased
+    // breathing: about 15 breaths a minute, a fraction of a degree of pitch and a little rise
+    const br = Math.sin(2 * Math.PI * 0.25 * i / FPS)
+    const still = this.idleMode === 'still', amp = still ? 0 : 0.18     // sway at 18% of the talking movement
+    for (let k = 0; k < 7; k++) p[k] = mean[k]
+    if (amp) for (const s of this.sway) p[s.k] += amp * sd[s.k] * 0.8 * Math.sin(s.w * i + s.ph)
+    p[0] += br * 0.012 * (still ? 0.6 : 1); p[4] += br * 0.006 * (still ? 0.6 : 1)
+    for (let k = 0; k < 7; k++) p[k] += t * (tr[k] - p[k])
+    return p
+  }
+
   _retarget(m) {   // first presenter's 16 mouth controls -> this avatar's
     if (!this.rt) return m
     const { W, pm, gain, mean } = this.rt, o = this.tmp
@@ -113,9 +152,9 @@ export class StorkLive {
       // eyes: a blink is four frames (closing, closed, opening, nearly open), every 2.5 to 5 seconds
       const b = i - this.nextBlink, w = b >= 0 && b < 4 ? [0.55, 1, 0.75, 0.25][b] : 0; if (b >= 4) this.nextBlink = i + 62 + Math.floor(Math.random() * 63)
       for (let k = 0; k < this.KE; k++) this.bs[KM + k] = this.eyeOpen[k] + w * (this.eyeClosed[k] - this.eyeOpen[k])
-      // head: a looping track of real head movement
+      // head: a looping track of real head movement while talking; a slow sway or stillness while silent (_headPose)
       this.headI = this.headI + 1 < this.nHead ? this.headI + 1 : 50
-      this.g.frame(this.bs, this.head.subarray(this.headI * 7, this.headI * 7 + 7))
+      this.g.frame(this.bs, this._headPose(i))
     }
     requestAnimationFrame(this._tick)
   }
@@ -155,6 +194,9 @@ export class StorkLive {
       const lack = Math.round((e.playbackTime - sp.t0) * rate) - sp.fed
       if (lack > 0.012 * rate) { const z = new Float32Array(lack); motion.push(to16 ? to16.push(z) : z); sp.fed += lack; sp.caughtUp = (sp.caughtUp || 0) + lack / rate }
       sp.fed += d.length
+      // loudness of this block, stamped with the time the listener hears it (head movement follows real speech, not an open stream)
+      let ss = 0; for (let k = 0; k < d.length; k++) ss += d[k] * d[k]
+      ;(sp.levels || (sp.levels = [])).push([sp.tPlay - sp.t0 + e.playbackTime, Math.sqrt(ss / d.length)]); if (sp.levels.length > 200) sp.levels.shift()
       motion.push(to16 ? to16.push(d) : d); sp.sent += d.length
     }
     node.connect(proc); proc.connect(dl); dl.connect(ctx.destination)
