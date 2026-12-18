@@ -60,13 +60,14 @@ Each folder is a complete starter. Copy it, fill in `.env`, and run it.
 
 The pages load the client from the CDN and use the free face `'a'`. The agent code needs no avatar plugin.
 
-Between calls to `speak` she blinks, moves her head and keeps her mouth at rest. That part needs nothing from a server.
+Between calls to `speak`, and in the pauses of a voice agent's stream, she blinks, breathes and keeps her mouth at rest; the head sways slowly, or holds still with `idle: 'still'`. The head moves like a speaker's only while sound is heard. That part needs nothing from a server.
 
 | Call | What it does |
 |---|---|
 | `StorkLive.mount(canvas, options)` | Loads the avatar and starts drawing. Returns when the first frame is on screen. |
 | `live.speak(source)` | Plays the sound and moves the lips in step with it. Resolves when the sound ends. |
 | `live.stop()` | Stops speaking; the avatar goes back to idling. |
+| `live.setIdle(mode)` | Changes how the head moves while she is silent (see `idle` below). |
 | `live.destroy()` | Stops drawing and frees the worker. |
 
 Options for `mount`:
@@ -76,6 +77,7 @@ Options for `mount`:
 | `avatar` | A library face by name (`'a'`), or the address of your own avatar file (`…/name` for `name.json` + `name.bin`). |
 | `motion` | Default `{ local: true }`: a small model in the page, no server. `{ server: 'wss://…' }` uses a motion server instead. |
 | `delay` | Seconds the sound is held back so lips and voice line up. Default about 0.3 for the in-page model, 0.7 for a server. |
+| `idle` | How the head moves while she is silent. `'natural'` (default): a slow, small sway. `'still'`: only breathing and blinks. `'track'`: the speaking head movement all the time, as before 0.2.1. |
 
 ## Where the mouth numbers come from
 

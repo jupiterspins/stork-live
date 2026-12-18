@@ -6,7 +6,7 @@
 //
 // A site key is free: https://www.stork.ai/dashboard/live. On your own machine (localhost, a LAN address, a file) none is needed.
 // On a real site without one, the avatar shows a small "free key" band.
-export const VERSION = '0.2.0'
+export const VERSION = '0.2.1'
 const API = 'https://www.stork.ai/live/v1/'
 export const KEY_LINK = 'https://www.stork.ai/dashboard/live?ref=live-key'
 
