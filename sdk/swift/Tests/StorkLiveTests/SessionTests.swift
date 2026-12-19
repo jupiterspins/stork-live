@@ -218,7 +218,7 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(v.noticeShown, "key"); XCTAssertEqual(v.renderer?.noticeHeight, 40)
         XCTAssertEqual(t.calls.count, 1, "one call per load")
         XCTAssertEqual(t.calls[0].body["face"] as? String, "own"); XCTAssertNil(t.calls[0].body["siteKey"]); XCTAssertNil(t.calls[0].body["debug"])
-        XCTAssertEqual(t.calls[0].body["client"] as? String, "ios"); XCTAssertEqual(t.calls[0].body["version"] as? String, "0.2.1")
+        XCTAssertEqual(t.calls[0].body["client"] as? String, Session.platform); XCTAssertEqual(t.calls[0].body["version"] as? String, "0.2.1")
         spin(0.2) { false }
         XCTAssertEqual(v.noticeShown, "key", "a failed call changes nothing")
 

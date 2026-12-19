@@ -60,6 +60,8 @@ public final class AvatarRenderer: @unchecked Sendable {
     public static let markLink = Watermark.link
     /// For the parity tools only: draw the mark as it looks this many seconds after it appeared, instead of by the clock.
     @_spi(Testing) public var markTimeOverride: Double? = nil
+    /// false: the bird rests on the lockup and does not fly (Reduce Motion). The mark itself is always drawn.
+    public var markAnimated = true
     /// The band across the top of the picture (Session.swift: no site key in a release build, or a key that belongs to another site); 0 when there is none.
     /// A tap or click on it should open the key's page.
     public var noticeHeight: Int { notice == nil ? 0 : NoticeBand.height }
@@ -350,7 +352,7 @@ public final class AvatarRenderer: @unchecked Sendable {
         u.size = Float(rig.SIZE); u.c = Float(rig.C); u.d = Float(rig.D); u.s = Float(rig.sc)
         slot.uni.contents().copyMemory(from: &u, byteCount: MemoryLayout<FrameUniforms>.stride)
         if let wm = watermark, let tex = slot.wm {
-            let t = markTimeOverride ?? (CACurrentMediaTime() - markStart), state = Watermark.state(t)
+            let t = markTimeOverride ?? (markAnimated ? CACurrentMediaTime() - markStart : 10), state = Watermark.state(t)
             if state == .fly || slot.wmState != state || markTimeOverride != nil {   // redrawn only while the bird flies or when the state changes
                 let n = size
                 wm.draw(t) { bytes, rowBytes in tex.replace(region: MTLRegionMake2D(0, 0, n, n), mipmapLevel: 0, withBytes: bytes, bytesPerRow: rowBytes) }

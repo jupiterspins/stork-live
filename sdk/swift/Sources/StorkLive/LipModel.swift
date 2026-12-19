@@ -131,6 +131,12 @@ public final class LocalMotion {
     private let rest: [Float]?
     private var rms: [Double] = [], rmsBase = 0, acc: [Float] = [], gate = 0.0    // rms[i] is the loudness of 40 ms frame rmsBase + i
 
+    /// Loudness (RMS of a 40 ms frame) above which the silence gate lets the mouth move. The web client's 0.012 by default; lower it for quiet
+    /// sound (tapped call audio), raise it for a noisy line. Set it between pushes, from the thread that pushes.
+    public var silenceThreshold: Double = 0.012
+    /// Multiplies every sample before the network and the gate see it. 1 by default.
+    public var inputGain: Float = 1
+
     /// Seconds the sound must be held back so that the lips and the voice line up.
     public var delay: Double { Double(model.lookAhead * 40 + 75 + 60) / 1000 }
 
@@ -148,6 +154,7 @@ public final class LocalMotion {
     /// Feed 16 kHz mono sound. Returns the first new frame's number and 16 controls per new frame, or nil when no frame became computable.
     public func push(_ pcm: [Float]) -> (firstFrame: Int, controls: [Float])? {
         let KM = LipModel.mouthControls
+        let pcm = inputGain == 1 ? pcm : pcm.map { $0 * inputGain }
         // loudness per 40 ms frame, for the silence gate (same rule as the server: speech within 2 frames back / 3 ahead opens it at once)
         acc.append(contentsOf: pcm); var o = 0
         while o + 640 <= acc.count { var s = 0.0; for i in 0..<640 { s += Double(acc[o + i]) * Double(acc[o + i]) }; rms.append((s / 640).squareRoot()); o += 640 }
@@ -158,7 +165,7 @@ public final class LocalMotion {
             var y = e.controls; let f = e.frame
             if let rest = rest {
                 var loud = 0.0; var k = max(rmsBase, f - 2); while k < min(rmsBase + rms.count, f + 4) { loud = max(loud, rms[k - rmsBase]); k += 1 }
-                let tgt = loud > 0.012 ? 1.0 : 0.0; gate = tgt > gate ? tgt : max(0, gate - 0.17)
+                let tgt = loud > silenceThreshold ? 1.0 : 0.0; gate = tgt > gate ? tgt : max(0, gate - 0.17)
                 for j in 0..<KM { y[j] = Float(Double(rest[j]) + gate * (Double(y[j]) - Double(rest[j]))) }
             }
             for j in 0..<KM { v[i * KM + j] = y[j] }

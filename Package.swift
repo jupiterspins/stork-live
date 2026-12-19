@@ -14,8 +14,10 @@ let package = Package(
         .library(name: "StorkLive", targets: ["StorkLive"]),
     ],
     targets: [
+        .target(name: "CStorkLiveAtomics", path: "sdk/swift/Sources/CStorkLiveAtomics"),
         .target(
             name: "StorkLive",
+            dependencies: ["CStorkLiveAtomics"],
             path: "sdk/swift/Sources/StorkLive",
             resources: [.copy("Resources/idle.json"), .copy("Resources/idle.bin"), .copy("Resources/motion.json"), .copy("Resources/motion.bin")]
         ),

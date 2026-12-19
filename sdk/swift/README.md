@@ -76,6 +76,49 @@ func userInterrupted() { face.stop() }          // drops what is queued; her mou
 
 `Demo/StorkLiveDemo/AgentDemo.swift` is a complete Gemini Live client in about 100 lines of URLSession.
 
+## In a call: host audio
+
+When your app already owns the audio (a LiveKit or other WebRTC call with `.playAndRecord` / `.voiceChat` and echo cancellation, or your own player), the SDK must not play anything or touch `AVAudioSession`: setting `.playback` mid-call would cut the microphone and the echo canceller. Put the view in host-audio mode and show it what you played:
+
+```swift
+import LiveKit          // LiveKit Swift SDK 2.x
+import StorkLive
+
+let face = StorkLiveView(avatar: "a", siteKey: "pk_stork_…")
+face.audioMode = .host                    // the SDK never touches AVAudioSession or an audio engine
+face.conversationState = .listening       // nods while the person talks; .thinking glances aside; .speaking; .idle
+
+/// Receives every buffer LiveKit renders for the agent's track, on LiveKit's audio thread.
+final class LipFeed: NSObject, AudioRenderer {
+    let face: StorkLiveView
+    init(_ face: StorkLiveView) { self.face = face }
+    func render(pcmBuffer: AVAudioPCMBuffer) {
+        face.pushPlayedAudio(pcmBuffer)    // real-time safe: copies into a lock-free ring; Float32 or Int16, interleaved or not, any rate
+    }
+}
+let feed = LipFeed(face)
+agentTrack.add(audioRenderer: feed)       // the agent's RemoteAudioTrack; keep `feed` alive while the call lasts
+
+// barge-in: the person talks over the agent
+face.flush()                              // lip frames not yet shown are dropped; the mouth eases shut
+```
+
+- `pushPlayedAudio` takes an `AVAudioPCMBuffer` (Float32, Int16 or Int32; interleaved or planar; any channel count and sample rate) or raw `UnsafeBufferPointer<Float>` / `<Int16>` samples with `sampleRate` and `channels`. Call it from one thread at a time, in real time, as the sound is played. On the audio thread it only downmixes into a lock-free single-producer ring: no allocation, no lock. A queue drains the ring every 10 ms, resamples to 16 kHz (8th-order low-pass, then linear interpolation), runs the lip model and stamps each 40 ms frame with the moment its sound was pushed.
+- **Lip sync.** The lip model needs to hear about 0.2 s ahead, so the lips trail the pushed sound by `face.lipLatency` (about 0.28 s: the model's look-ahead and working time, one 10 ms drain, one video frame). For lips and voice to meet, delay your playout by `lipLatency`: people notice sound that **leads** the lips by more than about 45 ms much sooner than sound that trails them. If you cannot delay the call's playout, the lips will trail the voice by `lipLatency`.
+- Silence shuts the mouth (the lip model's gate); after a second of silence the model rests and the next sound wakes it with the 0.24 s before it. A gap of more than 0.5 s in the pushes ends the stream; the next push starts a new one.
+- Tapped call audio can be quiet: `face.lipInputGain` multiplies what the model hears (never what is played), and `face.lipSilenceThreshold` (RMS, default 0.012) decides what counts as silence, for the mouth and for the head.
+- `speak` and `appendAudio` throw `StorkLiveError.wrongAudioMode` in host mode. `.managed` (the default) is the behaviour before 0.3.
+- In SwiftUI, `StorkLiveController` does the same without reaching for the view: `@StateObject var avatar = StorkLiveController(audioMode: .host)`, `StorkLiveAvatarView(avatar: "a", controller: avatar)`, then `avatar.pushPlayedAudio(_:)` from the audio thread, `avatar.conversationState`, and `@Published` `phase` (`.loading(progress)`, `.ready`, `.failed(error)`), `error`, `isSpeaking`, `isDegraded`.
+
+## Settings for apps (0.3)
+
+- **Audio session when the SDK plays** (`.managed` audio mode): `sessionPolicy = .managed` (default; `.playback` / `.spokenAudio`, activated on the first sound, as before), `.managed(category:mode:options:)` (for example `options: [.mixWithOthers]`), or `.hostManaged` (your app configures the session; the SDK only plays into it). An interruption (a phone call, Siri) or a lost route (headphones unplugged) ends the reply in progress; an engine reconfiguration (route or format change) ends it and reconnects the engine for the next one.
+- **Avatar cache.** Avatars are kept in Application Support (excluded from backup), keyed by their full address. `try await StorkLiveAssets.prefetch("a", sha256: "…", progress: { … })` downloads ahead of time; `view.load(avatar: "a", sha256: "…")` loads from the cache. `sha256` is `cat a.json a.bin | shasum -a 256`: a download that does not match is refused and never stored, a cached copy that does not match is deleted. `view.load(contentsOf: Bundle.main.url(forResource: "anna", withExtension: "json")!)` loads a pack shipped in the app. `AvatarLoader.libraryBaseURL` points library names at your own server or a pinned release (`…/stork-live-avatars@1.0.3/`) instead of the moving `@1` tag. `StorkLiveAssets.maxCacheAge` (30 days) refreshes when online; offline the old copy is used. Errors reaching `onError` are `StorkLiveError` (`.network`, `.integrity`, `.format`, `.gpu`, …).
+- **Telemetry.** `view.telemetryEnabled = false` (before the avatar loads) makes no counting call at all; `telemetryEndpoint` sends them to your own server. The asset download is then the only network use.
+- **Lifecycle and power.** Drawing pauses in the background and when the view leaves its window; in `.managed` audio mode speech stops on backgrounding. The view asks for 30 frames a second (`normalFramesPerSecond`; the avatar's clock is 25), and 15 (`degradedFramesPerSecond`) when the device is hot (thermal state serious or critical) or in Low Power Mode: watch `isDegraded` / `onDegradedChange` to fall back to your own picture. `StorkLiveView.canRender()` says whether the device has Metal and enough memory.
+- **Accessibility.** The view is an accessibility element labelled "AI avatar" (set `accessibilityLabel` / `isAccessibilityElement` as you like). With Reduce Motion on she holds her head still (no sway, nods or glances) and the mark's bird stays put (`respectsReduceMotion`). `watermarkTapsEnabled = false` stops taps on the mark and the band from opening links.
+- `onSpeakingChange` / `isSpeaking` say when she is heard; `nod()` asks for one small nod (rate-limited), for example when the person finishes a sentence.
+
 ## What works
 
 - `AvatarPack` reads an avatar file (`.json` + `.bin`) exactly as `src/pack.js` does, with all its compact encodings (`q16`, `bary2`, `as: int32`, `attrs`), and refuses a file whose `__format.version` is newer than 1.
@@ -102,13 +145,13 @@ let image = renderer.makeCGImage()                        // or renderer.readRGB
 
 ## What does not work yet
 
-- **No microphone helper.** `appendAudio` takes samples; capturing a microphone or a WebRTC track and handing its samples over is up to the app.
+- **No microphone helper.** `appendAudio` and `pushPlayedAudio` take samples; tapping a WebRTC track (for example with LiveKit's `AudioRenderer`, above) is up to the app.
 - **No motion server.** Only the on-device model is ported (`ServerMotion` of the web client is not).
 - A live stream that delivers slower than real time is played with pauses (each filled with silence); nothing stretches or skips sound to catch up. A stream that arrives in real time with more than about 30 ms of jitter gets short silences put in.
 - The head start is 0.32 s, one video frame (0.04 s) more than the web client's, because this client looks a lip frame up once per video frame.
-- Audio interruptions (a phone call), route changes (headphones, Bluetooth) and Bluetooth's long output delay are not handled or tested.
+- Audio interruptions and route changes are handled in `.managed` mode (the reply ends; the next one plays on the new route) but have only been run in unit tests and on the simulator, not on a phone. Bluetooth's long output delay is not compensated.
+- Host-audio mode has been tested in unit tests and on the simulator, not yet in a real LiveKit call on a phone.
 - The sound is played mono at the sample rate it is given.
-- The avatar is downloaded again on every launch (URLSession's own cache aside); there is no on-disk store.
 - Measured on one phone only (iPhone 15 Pro Max). Older and smaller devices, iPad, and Intel Macs are untested.
 - The mark's bird is drawn by CoreGraphics where the web uses a 2D canvas: same place, size, angle and timing, but its edges are smoothed slightly differently (see the numbers below).
 

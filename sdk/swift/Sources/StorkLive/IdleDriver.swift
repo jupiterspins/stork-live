@@ -12,6 +12,18 @@ public enum StorkLiveIdle: String, Sendable, CaseIterable {
     case track
 }
 
+/// Where the conversation is, for the face's silent behaviour. Sound that is heard always moves her like a speaker.
+public enum StorkLiveConversationState: String, Sendable, CaseIterable {
+    /// Nobody is talking: the silent movement chosen by `idle` (the default).
+    case idle
+    /// The person is talking: she faces the camera and now and then nods a little, sometimes with a slight widening of the eyes.
+    case listening
+    /// The agent is working on a reply: a brief glance aside, now and then.
+    case thinking
+    /// She is speaking: the head follows heard sound (as `idle` does while sound is heard).
+    case speaking
+}
+
 struct IdleDriver {
     static let fps = 25.0
 
@@ -29,6 +41,18 @@ struct IdleDriver {
     private var headMean = [Double](repeating: 0, count: 7), headSd = [Double](repeating: 0, count: 7)
     private var sway: [(k: Int, w: Double, ph: Double)] = []
     private(set) var talk = 0.0
+    /// Where the conversation is; changes only her silent behaviour.
+    var conversation: StorkLiveConversationState = .idle { didSet { if conversation != oldValue { stateChanged = true } } }
+    /// Nods and glances (off under Reduce Motion).
+    var gesturesEnabled = true
+    private var stateChanged = false
+    // gestures: a nod is a pitch bump; a glance eases the head aside and back; the eyes may widen a little with a nod
+    private var nodStart = -1, nodLen = 16, nodAmp = 0.0, nodDouble = false, widen = 0.0
+    private var nextNod = 0, lastGesture = -1000, nodAsked = false
+    private var glance = 0.0, glanceTarget = 0.0, glanceUntil = -1, nextGlance = 0
+    private var focus = 1.0                                 // sway amplitude multiplier: smaller while listening (toward the camera)
+    /// Fewest frames between two gestures (1.5 s).
+    static let gestureGap = 38
 
     /// The idle assets that ship with the package (assets/idle.json + idle.bin of the web client).
     static func bundledIdle() throws -> AvatarPack {
@@ -81,10 +105,60 @@ struct IdleDriver {
         // eyes: a blink is four frames (closing, closed, opening, nearly open), every 2.5 to 5 seconds
         let b = i - nextBlink, w = b >= 0 && b < 4 ? [0.55, 1, 0.75, 0.25][b] : 0.0
         if b >= 4 { nextBlink = i + 62 + Int((random() * 63).rounded(.down)) }
-        for k in 0..<KE { bs[KM + k] = Float(Double(eyeOpen[k]) + w * (Double(eyeClosed[k]) - Double(eyeOpen[k]))) }
+        let g = gestures(i, heard: heard)
+        let ew = w > 0 ? w : -0.12 * g.widen                                     // a slight widening (past "open") never during a blink
+        for k in 0..<KE { bs[KM + k] = Float(Double(eyeOpen[k]) + ew * (Double(eyeClosed[k]) - Double(eyeOpen[k]))) }
         // head: a looping track of real head movement while talking; a slow sway or stillness while silent
         headI = headI + 1 < nHead ? headI + 1 : min(50, nHead - 1)
-        return (bs, headPose(i, heard: heard))
+        var pose = headPose(i, heard: heard)
+        if g.pitch != 0 || g.yaw != 0 {
+            let quiet = 1 - talk * talk * (3 - 2 * talk)                          // gestures fade out while she speaks
+            pose[0] += Float(g.pitch * quiet); pose[1] += Float(g.yaw * quiet)
+        }
+        return (bs, pose)
+    }
+
+    /// Asks for one nod at the next moment the rate limit allows (while listening or idle).
+    mutating func nod() { nodAsked = true }
+
+    /// The listening nods and the thinking glances for frame `i`: pitch and yaw to add, and how much the eyes widen (0 to 1).
+    private mutating func gestures(_ i: Int, heard: Bool) -> (pitch: Double, yaw: Double, widen: Double) {
+        let state = conversation
+        if stateChanged {
+            stateChanged = false
+            nextNod = i + 25 + Int(random() * 50)                                   // the first nod 1 to 3 s into listening
+            nextGlance = i + 4 + Int(random() * 8)                                  // the first glance soon after thinking starts
+            if state != .thinking { glanceUntil = -1 }
+        }
+        focus += ((state == .listening ? 0.45 : 1.0) - focus) * 0.05
+        guard gesturesEnabled else { nodStart = -1; nodAsked = false; glanceTarget = 0; glance += (0 - glance) * 0.15; return (0, glance, 0) }
+        // nods: while listening at random, rate-limited; or when asked
+        let free = nodStart < 0 && i - lastGesture >= IdleDriver.gestureGap && !heard
+        if free && (nodAsked || (state == .listening && i >= nextNod)) {
+            nodStart = i; nodLen = 13 + Int(random() * 7); nodAmp = (0.7 + 0.6 * random()) * headSd[0]
+            nodDouble = random() < 0.3; widen = random() < 0.4 ? 1 : 0
+            nextNod = i + 62 + Int(random() * 113)                                  // 2.5 to 7 s apart
+            nodAsked = false
+        }
+        var pitch = 0.0, wid = 0.0
+        if nodStart >= 0 {
+            let total = nodDouble ? nodLen * 2 - 3 : nodLen, k = i - nodStart
+            if k >= total { nodStart = -1; lastGesture = i }
+            else {
+                let u = Double(k % nodLen) / Double(nodLen), second = k >= nodLen
+                let bump = sin(Double.pi * u); pitch = nodAmp * bump * bump * (second ? 0.6 : 1)
+                wid = widen * sin(Double.pi * Double(k) / Double(total))
+            }
+        }
+        // glances: while thinking, aside for about a second, every 2.5 to 5 s
+        if state == .thinking, i >= nextGlance, glanceUntil < i, i - lastGesture >= IdleDriver.gestureGap / 2 {
+            glanceTarget = (random() < 0.5 ? -1 : 1) * (1.2 + 0.6 * random()) * headSd[1]
+            glanceUntil = i + 20 + Int(random() * 15)
+            nextGlance = glanceUntil + 62 + Int(random() * 63)
+        }
+        if glanceUntil >= 0, i > glanceUntil || state != .thinking { glanceTarget = 0; if abs(glance) < 1e-4 { glanceUntil = -1; lastGesture = i } }
+        glance += (glanceTarget - glance) * 0.15
+        return (pitch, glance, wid)
     }
 
     private mutating func headPose(_ i: Int, heard: Bool) -> [Float] {
@@ -95,7 +169,7 @@ struct IdleDriver {
         let t = talk * talk * (3 - 2 * talk)                                   // eased
         // breathing: about 15 breaths a minute, a fraction of a degree of pitch and a little rise
         let br = sin(2 * Double.pi * 0.25 * Double(i) / IdleDriver.fps)
-        let still = idle == .still, amp = still ? 0 : 0.18                     // sway at 18% of the talking movement
+        let still = idle == .still, amp = still ? 0 : 0.18 * focus             // sway at 18% of the talking movement (less while listening)
         var p = headMean
         if amp > 0 { for s in sway { p[s.k] += amp * headSd[s.k] * 0.8 * sin(s.w * Double(i) + s.ph) } }
         p[0] += br * 0.012 * (still ? 0.6 : 1); p[4] += br * 0.006 * (still ? 0.6 : 1)

@@ -8,6 +8,49 @@ import Foundation
 import AVFoundation
 import QuartzCore
 
+/// What the SDK does with the app's AVAudioSession when it plays the avatar's voice itself (`audioMode == .managed`).
+/// In `.host` audio mode the SDK never touches the session, whatever this says.
+public struct StorkLiveAudioSessionPolicy: Sendable {
+    /// Whether the SDK sets the category and activates the session before it plays.
+    public let managesSession: Bool
+    #if os(iOS) || os(tvOS) || os(visionOS)
+    public let category: AVAudioSession.Category
+    public let mode: AVAudioSession.Mode
+    public let options: AVAudioSession.CategoryOptions
+    /// The SDK sets `category`, `mode` and `options` and activates the session on the first sound. The default is `.playback` /
+    /// `.spokenAudio` with no options, as before 0.3: like a media app, heard with the silent switch on, other audio is interrupted.
+    /// Pass `.mixWithOthers` (or `.duckOthers`) in `options` to play alongside other audio.
+    public static func managed(category: AVAudioSession.Category = .playback, mode: AVAudioSession.Mode = .spokenAudio, options: AVAudioSession.CategoryOptions = []) -> Self {
+        Self(managesSession: true, category: category, mode: mode, options: options)
+    }
+    /// `.playback` / `.spokenAudio`, no options: the behaviour before 0.3.
+    public static let managed = Self(managesSession: true, category: .playback, mode: .spokenAudio, options: [])
+    /// The app configures and activates the session; the SDK only plays into it (its audio engine follows whatever route the app set).
+    public static let hostManaged = Self(managesSession: false, category: .playback, mode: .default, options: [])
+    #else
+    /// macOS has no audio session; both policies behave the same there.
+    public static let managed = Self(managesSession: true)
+    public static let hostManaged = Self(managesSession: false)
+    #endif
+}
+
+#if os(iOS) || os(tvOS) || os(visionOS)
+/// The calls the SDK makes on the audio session; tests count them.
+protocol AudioSessionControl: AnyObject {
+    func setCategory(_ category: AVAudioSession.Category, mode: AVAudioSession.Mode, options: AVAudioSession.CategoryOptions) throws
+    func setActive(_ active: Bool) throws
+    var outputLatency: TimeInterval { get }
+}
+final class SystemAudioSession: AudioSessionControl {
+    static let shared = SystemAudioSession()
+    func setCategory(_ category: AVAudioSession.Category, mode: AVAudioSession.Mode, options: AVAudioSession.CategoryOptions) throws {
+        try AVAudioSession.sharedInstance().setCategory(category, mode: mode, options: options)
+    }
+    func setActive(_ active: Bool) throws { try AVAudioSession.sharedInstance().setActive(active) }
+    var outputLatency: TimeInterval { AVAudioSession.sharedInstance().outputLatency }
+}
+#endif
+
 /// One audio output and one lip model for a view. Sound arrives in pieces (a whole file at once, or a live stream in bursts); each run of
 /// pieces that plays without a long pause is a "reply" with its own time line:
 ///   - stream position s (seconds) leaves for the loudspeaker at tStart + s and is heard at tPlay + s, tPlay = tStart + output latency;
@@ -59,6 +102,16 @@ final class SpeechSession {
     private var heardUntil = -Double.infinity
     /// Loudness above which a piece of sound counts as speech, and how long that holds over a pause (the web client's numbers).
     static let speechLevel = 0.012, speechHold = 0.6
+    /// This session's speech level (`speechLevel` unless the view was given another), applied to the sound before it is played.
+    var level = SpeechSession.speechLevel
+    /// Multiplies the sound the lip model hears (not what is played).
+    var modelGain: Float = 1 { didSet { let g = modelGain; modelQueue.async { [weak self] in self?.motion.inputGain = g } } }
+    var modelThreshold: Double = SpeechSession.speechLevel { didSet { let t = modelThreshold; level = t; modelQueue.async { [weak self] in self?.motion.silenceThreshold = t } } }
+    var policy: StorkLiveAudioSessionPolicy
+    #if os(iOS) || os(tvOS) || os(visionOS)
+    let audioSession: AudioSessionControl
+    #endif
+    private var observers: [NSObjectProtocol] = []
     // counters of the newest reply
     private(set) var drawn = 0, late = 0, audioSeconds = 0.0
     private(set) var replies = 0
@@ -69,14 +122,55 @@ final class SpeechSession {
     let delay: Double
     var volume: Float { didSet { engine.mainMixerNode.outputVolume = volume } }
 
-    init(motion: LocalMotion, delay: Double?, volume: Float) {
+    #if os(iOS) || os(tvOS) || os(visionOS)
+    init(motion: LocalMotion, delay: Double?, volume: Float, policy: StorkLiveAudioSessionPolicy = .managed, audioSession: AudioSessionControl = SystemAudioSession.shared) {
         self.motion = motion
         self.delay = delay ?? (motion.delay + SpeechSession.callbackLead + SpeechSession.tickLead)
         self.volume = volume
+        self.policy = policy
+        self.audioSession = audioSession
         engine.attach(player)
+        observe()
+    }
+    #else
+    init(motion: LocalMotion, delay: Double?, volume: Float, policy: StorkLiveAudioSessionPolicy = .managed) {
+        self.motion = motion
+        self.delay = delay ?? (motion.delay + SpeechSession.callbackLead + SpeechSession.tickLead)
+        self.volume = volume
+        self.policy = policy
+        engine.attach(player)
+        observe()
+    }
+    #endif
+
+    deinit { observers.forEach { NotificationCenter.default.removeObserver($0) }; player.stop(); engine.stop() }
+
+    /// Interruptions (a phone call, Siri), a lost route (headphones unplugged) and engine reconfiguration (a route or format change) end the
+    /// reply in progress, as a media app pauses; the next sound starts the engine again on the new route.
+    private func observe() {
+        let nc = NotificationCenter.default
+        observers.append(nc.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in self?.engineReconfigured() })
+        #if os(iOS) || os(tvOS) || os(visionOS)
+        observers.append(nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] n in
+            guard let self = self, let raw = n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt, let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+            if type == .began { self.interrupt(); if self.engine.isRunning { self.engine.pause() } }
+            // .ended: nothing to resume (the reply was dropped); the next piece of sound restarts the engine
+        })
+        observers.append(nc.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] n in
+            guard let self = self, let raw = n.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt, let reason = AVAudioSession.RouteChangeReason(rawValue: raw) else { return }
+            if reason == .oldDeviceUnavailable { self.interrupt() }                       // headphones out: stop, never switch to the loudspeaker mid-sentence
+        })
+        #endif
     }
 
-    deinit { player.stop(); engine.stop() }
+    /// The engine stopped itself (its route or format changed). Drop the reply and reconnect the player for the next one.
+    func engineReconfigured() {
+        interrupt()
+        if playFormat != nil { engine.disconnectNodeOutput(player); playFormat = nil; converter = nil }
+        engineRestarts += 1
+    }
+    /// How many times the engine was reconfigured under the session.
+    private(set) var engineRestarts = 0
 
     /// Milliseconds of model work per second of sound (silence included) since the session began.
     var modelMsPerSecond: Double { lock.lock(); defer { lock.unlock() }; return modelSamples > 0 ? modelMs / (Double(modelSamples) / LipModel.sampleRate) : 0 }
@@ -134,10 +228,12 @@ final class SpeechSession {
         }
         if !engine.isRunning {
             #if os(iOS) || os(tvOS) || os(visionOS)
-            // a talking avatar is the point of the screen it is on: play like a media app (also with the silent switch on), and say so to other audio
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .spokenAudio, options: [])
-            try session.setActive(true)
+            // a talking avatar is the point of the screen it is on: by default play like a media app (also with the silent switch on), and say so
+            // to other audio. With `.hostManaged` the app has set the session up and the SDK leaves it alone.
+            if policy.managesSession {
+                try audioSession.setCategory(policy.category, mode: policy.mode, options: policy.options)
+                try audioSession.setActive(true)
+            }
             #endif
             engine.mainMixerNode.outputVolume = volume
             engine.prepare()
@@ -147,7 +243,7 @@ final class SpeechSession {
         converter?.reset()
         var latency = engine.outputNode.presentationLatency
         #if os(iOS) || os(tvOS) || os(visionOS)
-        latency = max(latency, AVAudioSession.sharedInstance().outputLatency)
+        latency = max(latency, audioSession.outputLatency)
         #endif
         let now = CACurrentMediaTime()
         tStart = now + delay; tPlay = tStart + latency; queued = 0; fed = 0; isOpen = true; replies += 1
@@ -160,7 +256,7 @@ final class SpeechSession {
     func heard(at now: Double) -> Bool {
         guard isOpen else { return false }
         while levelsRead < levels.count, levels[levelsRead].at <= now {
-            if levels[levelsRead].rms > SpeechSession.speechLevel { heardUntil = now + SpeechSession.speechHold }
+            if levels[levelsRead].rms > level { heardUntil = now + SpeechSession.speechHold }
             levelsRead += 1
         }
         if levelsRead > 4096 { levels.removeFirst(levelsRead); levelsRead = 0 }

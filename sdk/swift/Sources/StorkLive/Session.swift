@@ -4,6 +4,9 @@
 // bundle identifier. While the avatar speaks it reports for how long. Nothing about the person using the app is sent: no device or
 // advertising identifier, no cookie, no audio. The avatar never waits for these calls and works the same if they fail.
 //
+// `StorkLiveView.telemetryEnabled = false` turns all of this off: no call is made at all (the avatar file itself is still downloaded, unless
+// it is cached or bundled). `telemetryEndpoint` sends the calls to a server of your own instead.
+//
 // A site key is free: https://www.stork.ai/dashboard/live. In a debug build none is needed. A release build without one shows a small
 // "free key" band across the top of the picture (Notice.swift).
 import Foundation
@@ -115,7 +118,7 @@ final class Session {
     }
 
     static func sessionBody(_ o: Options) -> Data {
-        var j: [String: Any] = ["face": o.face, "client": "ios", "version": version, "platform": o.platform]
+        var j: [String: Any] = ["face": o.face, "client": o.platform, "version": version, "platform": o.platform]
         if let k = o.key { j["siteKey"] = k }
         if let a = o.app { j["app"] = a }
         if o.debug { j["debug"] = true }

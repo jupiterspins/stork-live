@@ -15,6 +15,10 @@ import Metal
 import MetalKit
 import QuartzCore
 import CoreGraphics
+import AVFoundation
+#if os(iOS)
+import os
+#endif
 #if canImport(UIKit)
 import UIKit
 #elseif canImport(AppKit)
@@ -83,8 +87,11 @@ final class StatsCollector {
 
 /// Fetches an avatar file. A bare name ('a', 'b', …) is a face from Stork's free library; anything with a slash or a colon is an address or a path of your own.
 public enum AvatarLoader {
-    /// Stork's free library: the npm package stork-live-avatars, served by jsDelivr.
+    /// Stork's free library: the npm package stork-live-avatars, served by jsDelivr. The `@1` tag follows the newest 1.x release.
     public static let library = "https://cdn.jsdelivr.net/npm/stork-live-avatars@1/"
+    /// Where bare names ('a', 'b', …) are fetched from: `library` by default. Point it at your own server (ending in "/") to self-host the
+    /// faces, or at a pinned release (".../stork-live-avatars@1.0.3/") so a face never changes under a cached copy.
+    public static var libraryBaseURL: String = library
 
     public enum FetchError: Error, CustomStringConvertible {
         case http(String, Int)
@@ -93,7 +100,7 @@ public enum AvatarLoader {
 
     /// The address of the pack without extension.
     public static func address(_ avatar: String) -> String {
-        avatar.contains("/") || avatar.contains(":") ? avatar : library + avatar
+        avatar.contains("/") || avatar.contains(":") ? avatar : libraryBaseURL + avatar
     }
 
     public static func load(_ avatar: String) async throws -> AvatarPack {
@@ -125,7 +132,7 @@ public final class StorkLiveView: MTKView {
     private var mouthGivenUntil = -Double.infinity       // setMouth counts as speech for the head, held as long as heard sound is
     /// How the head moves while she is silent: `.natural` (default, a slow small sway), `.still` (only breathing and blinks) or `.track`
     /// (the speaking movement all the time, as before 0.2.1). While sound is heard she moves like a speaker in every mode. Can be changed at any time.
-    public var idle: StorkLiveIdle = .natural { didSet { driver?.idle = idle } }
+    public var idle: StorkLiveIdle = .natural { didSet { applyMotionSettings() } }
     private var collector = StatsCollector()
     private var snapshots: [(CGImage?) -> Void] = []
     private var speech: SpeechSession?
@@ -142,6 +149,52 @@ public final class StorkLiveView: MTKView {
     public var speechEndTime: Double? { speech.flatMap { $0.isOpen ? $0.heardEnd : nil } }
     private var loading: Task<Void, Never>?
 
+    // MARK: 0.3 settings
+
+    /// Who plays her voice. `.managed` (default): `speak` and `appendAudio` play it through the SDK's own audio engine. `.host`: the app plays
+    /// it and passes what it played to `pushPlayedAudio`; the SDK then never touches AVAudioSession or an audio engine. Changing it stops
+    /// whatever is being spoken.
+    public var audioMode: StorkLiveAudioMode = .managed { didSet { if audioMode != oldValue { audioModeChanged() } } }
+    /// What the SDK does with the app's audio session when it plays (`.managed` audio mode only). Default `.managed`: `.playback` /
+    /// `.spokenAudio`, activated on the first sound, as before 0.3. `.hostManaged`: the app sets the session up; the SDK only plays into it.
+    public var sessionPolicy: StorkLiveAudioSessionPolicy = .managed { didSet { speech?.policy = sessionPolicy } }
+    /// Where the conversation is: changes her silent behaviour (listening nods, a thinking glance). Sound that is heard always moves her like a speaker.
+    public var conversationState: StorkLiveConversationState = .idle { didSet { driver?.conversation = conversationState } }
+    /// Multiplies the sound the lip model hears (never what is played): raise it for quiet sound, such as audio tapped from a call. 1 by default.
+    public var lipInputGain: Float = 1 { didSet { hostAudio.gain = lipInputGain; speech?.modelGain = lipInputGain } }
+    /// Loudness (RMS, after `lipInputGain`) below which the mouth stays shut and the head treats the sound as silence. 0.012 by default.
+    public var lipSilenceThreshold: Double = SpeechSession.speechLevel { didSet { hostAudio.threshold = lipSilenceThreshold; speech?.modelThreshold = lipSilenceThreshold } }
+    /// false: no counting calls at all (no session, no usage reports). The avatar file is still downloaded unless it is cached or bundled.
+    /// Set it before the avatar loads. The "free key" band of a release build without a key is decided on the device and still shown.
+    public var telemetryEnabled = true
+    /// Where the counting calls go (default https://www.stork.ai/live/v1/).
+    public var telemetryEndpoint: URL { get { sessionAPI } set { sessionAPI = newValue } }
+    /// Taps on the mark and on the band open their links in the browser. false: taps on the view do nothing.
+    public var watermarkTapsEnabled = true
+    /// With Reduce Motion on, she holds her head still (idle `.still`, no nods or glances) and the mark's bird does not fly. Default true.
+    public var respectsReduceMotion = true { didSet { applyMotionSettings() } }
+    /// Frames per second asked of the display. The avatar's clock runs at 25; 30 is the nearest rate every display offers.
+    public var normalFramesPerSecond = 30 { didSet { applyFrameRate() } }
+    /// Frames per second while the device is hot (thermal state serious or critical) or in Low Power Mode.
+    public var degradedFramesPerSecond = 15 { didSet { applyFrameRate() } }
+    /// Follow thermal state and Low Power Mode (lower the frame rate). Default true.
+    public var degradesUnderPressure = true { didSet { updateDegraded() } }
+    /// Whether the view is running degraded now (hot device or Low Power Mode). Watch `onDegradedChange` to fall back to your own UI.
+    public private(set) var isDegraded = false
+    /// Called on the main thread when `isDegraded` changes, with the thermal state at that moment.
+    public var onDegradedChange: ((Bool, ProcessInfo.ThermalState) -> Void)?
+    /// Called on the main thread while an avatar downloads, with 0…1.
+    public var onLoadProgress: ((Double) -> Void)?
+    /// Called on the main thread when she starts or stops being heard (speech above the silence threshold, held 0.6 s over pauses).
+    public var onSpeakingChange: ((Bool) -> Void)?
+    /// Whether she is being heard now (see `onSpeakingChange`).
+    public private(set) var isSpeaking = false
+    /// Host audio: the ring the audio thread writes into and the queue that makes lip frames from it.
+    let hostAudio: HostAudioPipeline
+    private var inBackground = false
+    private var reduceMotion = false
+    private var hostHeard = false
+
     /// Your free site key, from https://www.stork.ai/dashboard/live (add your app's bundle identifier there). Not needed in a debug build.
     /// A release build without one works the same and shows a small band asking for it. It is read when an avatar has loaded, so set it
     /// before that (the initialiser does).
@@ -156,7 +209,10 @@ public final class StorkLiveView: MTKView {
     /// Why the band is on the picture now: "key", "site", or nil when it is not.
     @_spi(Testing) public private(set) var noticeShown: String?
     /// Milliseconds she has spoken during the session of the avatar now on screen (what the usage calls report).
-    @_spi(Testing) public var spokenMs: Double { Double((speech?.spokenFrames ?? 0) - spokenBase) / SpeechSession.fps * 1000 }
+    @_spi(Testing) public var spokenMs: Double { Double(spokenFrames - spokenBase) / SpeechSession.fps * 1000 }
+    /// Video frames during which she was heard, over the view's life: the SDK's own speech, and host audio.
+    private var spokenFrames: Int { (speech?.spokenFrames ?? 0) + hostSpokenFrames }
+    private var hostSpokenFrames = 0
     var debugBuild = Build.isDebug
     private var counted: Session?
     private var spokenBase = 0                       // the speech counter's reading when this avatar's session began
@@ -164,13 +220,18 @@ public final class StorkLiveView: MTKView {
 
     /// `avatar`: a library name ("a"), an address without extension ("https://…/a"), or a file path without extension. nil: call `load` later.
     /// `siteKey`: your free site key (see `siteKey`); not needed in a debug build.
-    public init(avatar: String? = nil, siteKey: String? = nil, device: MTLDevice? = nil) {
+    public convenience init(avatar: String? = nil, siteKey: String? = nil, device: MTLDevice? = nil) {
+        self.init(avatar: avatar, siteKey: siteKey, device: device, hostAudio: HostAudioPipeline())
+    }
+    init(avatar: String?, siteKey: String?, device: MTLDevice?, hostAudio: HostAudioPipeline) {
+        self.hostAudio = hostAudio
         super.init(frame: .zero, device: device ?? MTLCreateSystemDefaultDevice())
         self.siteKey = siteKey
         setUp()
         if let a = avatar { load(avatar: a) }
     }
     public required init(coder: NSCoder) {
+        hostAudio = HostAudioPipeline()
         super.init(coder: coder)
         if device == nil { device = MTLCreateSystemDefaultDevice() }
         setUp()
@@ -181,41 +242,82 @@ public final class StorkLiveView: MTKView {
         framebufferOnly = true
         clearColor = MTLClearColorMake(0, 0, 0, 1)
         enableSetNeedsDisplay = false
-        preferredFramesPerSecond = 60            // the avatar's own clock is 25 a second; the display's ticks only decide when a new frame is shown
+        preferredFramesPerSecond = normalFramesPerSecond   // the avatar's own clock is 25 a second; the display's ticks only decide when a new frame is shown
         isPaused = true
+        let nc = NotificationCenter.default
         #if canImport(UIKit)
         isOpaque = true; backgroundColor = .black
         addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped(_:))))
-        NotificationCenter.default.addObserver(self, selector: #selector(goingAway), name: UIApplication.didEnterBackgroundNotification, object: nil)
+        isAccessibilityElement = true; accessibilityLabel = "AI avatar"; accessibilityTraits = .image
+        nc.addObserver(self, selector: #selector(goingAway), name: UIApplication.didEnterBackgroundNotification, object: nil)
+        nc.addObserver(self, selector: #selector(comingBack), name: UIApplication.willEnterForegroundNotification, object: nil)
+        nc.addObserver(self, selector: #selector(motionSettingChanged), name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
+        inBackground = UIApplication.shared.applicationState == .background
         #elseif canImport(AppKit)
-        NotificationCenter.default.addObserver(self, selector: #selector(goingAway), name: NSApplication.willTerminateNotification, object: nil)
+        setAccessibilityElement(true); setAccessibilityLabel("AI avatar"); setAccessibilityRole(.image)
+        nc.addObserver(self, selector: #selector(goingAway), name: NSApplication.willTerminateNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(motionSettingChanged), name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         #endif
+        nc.addObserver(self, selector: #selector(pressureChanged), name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
+        nc.addObserver(self, selector: #selector(pressureChanged), name: Notification.Name.NSProcessInfoPowerStateDidChange, object: nil)
+        readReduceMotion(); updateDegraded()
     }
 
     deinit {
         usageTimer?.invalidate()
         counted?.report(spokenMs)
+        hostAudio.stop()
+        #if canImport(AppKit) && !canImport(UIKit)
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        #endif
+    }
+
+    /// Whether this device can draw the avatar: a Metal device, and enough memory (at least 2 GB in the device, and on iOS at least
+    /// 150 MB still available to the app). Check it before showing the view, and show your own picture when it is false.
+    public static func canRender() -> Bool {
+        guard MTLCreateSystemDefaultDevice() != nil else { return false }
+        if ProcessInfo.processInfo.physicalMemory < 2 * 1024 * 1024 * 1024 { return false }
+        #if os(iOS) && !targetEnvironment(simulator)
+        if os_proc_available_memory() > 0 && os_proc_available_memory() < 150 * 1024 * 1024 { return false }
+        #endif
+        return true
     }
 
     // MARK: loading
 
-    public func load(avatar: String) {
+    public func load(avatar: String) { load(avatar: avatar, sha256: nil) }
+
+    /// Loads an avatar: from the cache when it is there and valid (`StorkLiveAssets`), else from the network or the file it names.
+    /// `sha256`: the expected SHA-256 of the pack's .json + .bin bytes (see Assets.swift); a pack that does not match is refused with
+    /// `StorkLiveError.integrity`. Errors reach `onError` as `StorkLiveError`.
+    public func load(avatar: String, sha256: String?) {
         loading?.cancel()
         let dev = device
+        let progress: @Sendable (Double) -> Void = { [weak self] p in DispatchQueue.main.async { self?.onLoadProgress?(p) } }
+        guard dev != nil else { onError?(StorkLiveError.gpu("no Metal device")); return }
         loading = Task.detached(priority: .userInitiated) { [weak self] in
             do {
-                let pack = try await AvatarLoader.load(avatar)
-                let r = try AvatarRenderer(pack: pack, device: dev)
+                let pack = try await StorkLiveAssets.load(avatar, sha256: sha256, progress: progress)
+                if Task.isCancelled { return }
+                let r: AvatarRenderer
+                do { r = try AvatarRenderer(pack: pack, device: dev) } catch { throw StorkLiveError.wrap(error) }
                 if Task.isCancelled { return }
                 DispatchQueue.main.async { [weak self] in
                     guard let self = self else { return }
-                    do { try self.start(r, pack, face: Session.face(avatar)) } catch { self.onError?(error) }
+                    do { try self.start(r, pack, face: Session.face(avatar)) } catch { self.onError?(StorkLiveError.wrap(error)) }
                 }
             } catch {
                 if Task.isCancelled { return }
-                DispatchQueue.main.async { [weak self] in self?.onError?(error) }
+                DispatchQueue.main.async { [weak self] in self?.onError?(StorkLiveError.wrap(error)) }
             }
         }
+    }
+
+    /// Loads a pack from a local file: `url` is its .json (or the address without extension); the .bin must sit beside it.
+    /// Use it for a face shipped in the app bundle: `load(contentsOf: Bundle.main.url(forResource: "anna", withExtension: "json")!)`.
+    public func load(contentsOf url: URL, sha256: String? = nil) {
+        let base = url.pathExtension == "json" || url.pathExtension == "bin" ? url.deletingPathExtension() : url
+        load(avatar: base.path, sha256: sha256)
     }
 
     /// Shows an avatar that is already unpacked. Unpacking and uploading take a few hundred milliseconds; `load(avatar:)` does them off the main thread.
@@ -226,10 +328,12 @@ public final class StorkLiveView: MTKView {
 
     private func start(_ r: AvatarRenderer, _ pack: AvatarPack, face: String) throws {
         var d = try IdleDriver(avatar: pack, idle: try IdleDriver.bundledIdle(), mouthControls: r.mouthControls); d.idle = idle
+        d.conversation = conversationState
         sayUsage(last: true)                             // the avatar that was on screen until now
         renderer = r; driver = d; collector = StatsCollector()
         t0 = CACurrentMediaTime(); shown = -1; pendingMouth = nil
-        isPaused = false
+        applyMotionSettings()
+        updatePaused()
         count(face)
         onReady?()
     }
@@ -238,8 +342,13 @@ public final class StorkLiveView: MTKView {
 
     /// Tells Stork this avatar has loaded, then how long it speaks. Nothing here is waited for; a failure changes nothing.
     private func count(_ face: String) {
-        spokenBase = speech?.spokenFrames ?? 0
+        spokenBase = spokenFrames
         noticeShown = nil
+        guard telemetryEnabled else {                    // no calls at all; the band of a keyless release build is decided here, on the device
+            counted = nil; usageTimer?.invalidate(); usageTimer = nil
+            if let why = Session.noticeAtOnce(Session.Options(siteKey: siteKey, face: face, debug: debugBuild)) { show(why) }
+            return
+        }
         let s = Session(Session.Options(siteKey: siteKey, face: face, debug: debugBuild, api: sessionAPI), transport: sessionTransport) { [weak self] s, why in
             guard let self = self, self.counted === s else { return }
             self.show(why)
@@ -274,19 +383,104 @@ public final class StorkLiveView: MTKView {
         s.report(spokenMs)
     }
 
-    @objc private func goingAway() { sayUsage(last: true) }
+    /// The app goes to the background: drawing stops, and in `.managed` audio mode the speech ends (in `.host` mode the app owns the sound).
+    @objc private func goingAway() {
+        sayUsage(last: true)
+        #if canImport(UIKit)
+        inBackground = true
+        if audioMode == .managed { speech?.interrupt() }
+        updatePaused()
+        #endif
+    }
+    @objc private func comingBack() { inBackground = false; updatePaused() }
+
+    private func updatePaused() {
+        let pause = renderer == nil || inBackground || window == nil
+        if isPaused != pause { isPaused = pause }
+    }
 
     #if canImport(UIKit)
     public override func didMoveToWindow() {
         super.didMoveToWindow()
         if window == nil { sayUsage(last: true) }
+        updatePaused()
     }
     #elseif canImport(AppKit)
     public override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window == nil { sayUsage(last: true) }
+        updatePaused()
     }
     #endif
+
+    // MARK: motion, thermal state and frame rate
+
+    @objc private func motionSettingChanged() { DispatchQueue.main.async { [weak self] in self?.readReduceMotion() } }
+    private func readReduceMotion() {
+        #if canImport(UIKit)
+        reduceMotion = UIAccessibility.isReduceMotionEnabled
+        #elseif canImport(AppKit)
+        reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        #endif
+        applyMotionSettings()
+    }
+    /// Whether she moves less now (Reduce Motion is on and respected).
+    public var isReducingMotion: Bool { respectsReduceMotion && reduceMotion }
+    private func applyMotionSettings() {
+        let still = isReducingMotion
+        driver?.idle = still ? .still : idle
+        driver?.gesturesEnabled = !still
+        renderer?.markAnimated = !still
+    }
+
+    @objc private func pressureChanged() { DispatchQueue.main.async { [weak self] in self?.updateDegraded() } }
+    private func updateDegraded() {
+        let p = ProcessInfo.processInfo, thermal = p.thermalState
+        let now = degradesUnderPressure && (thermal == .serious || thermal == .critical || p.isLowPowerModeEnabled)
+        if now != isDegraded { isDegraded = now; applyFrameRate(); onDegradedChange?(now, thermal) } else { applyFrameRate() }
+    }
+    private func applyFrameRate() {
+        let fps = max(1, isDegraded ? degradedFramesPerSecond : normalFramesPerSecond)
+        if preferredFramesPerSecond != fps { preferredFramesPerSecond = fps }
+    }
+
+    // MARK: host audio
+
+    private func audioModeChanged() {
+        speech?.interrupt()
+        if audioMode == .host { hostAudio.gain = lipInputGain; hostAudio.threshold = lipSilenceThreshold; hostAudio.start() } else { hostAudio.stop() }
+    }
+
+    /// `.host` audio mode: the samples the app has just played (or is about to play), from any thread, normally the audio render thread.
+    /// Mono or interleaved (`channels` samples per frame), -1…1, any sample rate. Real-time safe: copies into a lock-free ring, nothing else.
+    /// Call it from one thread at a time, as the sound is played (in real time, not ahead of it). Ignored in `.managed` mode.
+    public nonisolated func pushPlayedAudio(_ samples: UnsafeBufferPointer<Float>, sampleRate: Double, channels: Int = 1) {
+        guard let b = samples.baseAddress else { return }
+        hostAudio.push(b, frames: samples.count / max(1, channels), sampleRate: sampleRate, channels: channels)
+    }
+    /// The same with 16-bit samples.
+    public nonisolated func pushPlayedAudio(_ samples: UnsafeBufferPointer<Int16>, sampleRate: Double, channels: Int = 1) {
+        guard let b = samples.baseAddress else { return }
+        hostAudio.push(b, frames: samples.count / max(1, channels), sampleRate: sampleRate, channels: channels)
+    }
+    /// The same with a buffer as an audio renderer delivers it (LiveKit's AudioRenderer, an AVAudioEngine tap): Float32, Int16 or Int32,
+    /// interleaved or not, any channel count and sample rate.
+    public nonisolated func pushPlayedAudio(_ buffer: AVAudioPCMBuffer) { hostAudio.push(buffer) }
+
+    /// Barge-in: drops every lip frame not yet shown (`.host` mode) or the queued speech (`.managed` mode, as `stop()`); the mouth eases shut.
+    public func flush() {
+        if audioMode == .host { hostAudio.flush() } else { speech?.interrupt() }
+    }
+
+    /// Seconds by which the lips trail the sound: in `.host` mode, the time from `pushPlayedAudio` to the matching lip frame on screen
+    /// (the model's look-ahead, its working time and one video frame; about 0.28 s). Delay your playout by this much so voice and lips meet;
+    /// the sound should never lead the lips by more than about 45 ms. In `.managed` mode the SDK delays its own sound by `speechDelay`.
+    public var lipLatency: TimeInterval {
+        audioMode == .host ? hostAudio.lipLatency : (speechDelay ?? (hostAudio.lipLatency - HostAudioPipeline.interval - 0.04 + SpeechSession.callbackLead + SpeechSession.tickLead))
+    }
+
+    /// One small nod at the next moment it fits (while she is silent), for example when the person finishes a sentence. Rate-limited.
+    public func nod() { driver?.nod() }
 
     // MARK: driving it
 
@@ -296,7 +490,9 @@ public final class StorkLiveView: MTKView {
 
     public var stats: StorkLiveStats {
         var s = collector.stats
-        if let sp = speech {
+        if audioMode == .host {
+            s.lipFramesDrawn = hostAudio.framesShown; s.speaking = hostHeard; s.speechDelaySeconds = hostAudio.lipLatency
+        } else if let sp = speech {
             s.lipFramesDrawn = sp.drawn; s.lipFramesLate = sp.late; s.modelMsPerSecondOfSpeech = sp.modelMsPerSecond; s.speechDelaySeconds = sp.delay; s.speaking = sp.isOpen
             s.speechAudioSeconds = sp.audioSeconds; s.firstLipFrameAfterSeconds = sp.firstLipSeconds ?? 0; s.replies = sp.replies
         }
@@ -315,6 +511,7 @@ public final class StorkLiveView: MTKView {
 
     /// Speaks mono samples (-1 to 1) at any sample rate. Returns when she has finished.
     public func speak(pcm: [Float], sampleRate: Double) async throws {
+        guard audioMode == .managed else { throw StorkLiveError.wrongAudioMode("speak plays sound itself; in .host audio mode use pushPlayedAudio") }
         let sp = try session()
         sp.interrupt()
         try sp.append(pcm, sampleRate: sampleRate)
@@ -329,6 +526,7 @@ public final class StorkLiveView: MTKView {
     /// earliest, and the lips follow what is heard. A short pause in the stream becomes silence; after a pause of more than a second the next
     /// piece starts a new reply. `stop()` drops what is queued (an interruption).
     public func appendAudio(_ pcm: [Float], sampleRate: Double) throws {
+        guard audioMode == .managed else { throw StorkLiveError.wrongAudioMode("appendAudio plays sound itself; in .host audio mode use pushPlayedAudio") }
         try session().append(pcm, sampleRate: sampleRate)
     }
 
@@ -338,10 +536,15 @@ public final class StorkLiveView: MTKView {
     private func session() throws -> SpeechSession {
         guard isReady else { throw SpeechError.notReady }
         if let sp = speech { return sp }
-        let sp = SpeechSession(motion: try LocalMotion.bundled(), delay: speechDelay, volume: volume)
+        let sp = SpeechSession(motion: try LocalMotion.bundled(), delay: speechDelay, volume: volume, policy: sessionPolicy)
+        if lipInputGain != 1 { sp.modelGain = lipInputGain }
+        if lipSilenceThreshold != SpeechSession.speechLevel { sp.modelThreshold = lipSilenceThreshold }
         speech = sp
         return sp
     }
+
+    /// Whether the SDK has made its own audio output (never in `.host` audio mode).
+    var hasSpeechSession: Bool { speech != nil }
 
     /// The next finished picture (512 x 512, with the mark if the avatar carries one), delivered on the main thread.
     public func snapshot(_ done: @escaping (CGImage?) -> Void) { snapshots.append(done) }
@@ -352,9 +555,13 @@ public final class StorkLiveView: MTKView {
         guard i != shown, let drawable = currentDrawable else { return }
         shown = i
         // mouth: the speech frame due now if it has arrived (else whatever setMouth gave), else ease back to rest
-        let spoken = speech?.mouth(at: now)
+        let host = audioMode == .host
+        let spoken = host ? hostAudio.mouth(at: now) : speech?.mouth(at: now)
         if spoken == nil, pendingMouth != nil { mouthGivenUntil = now + SpeechSession.speechHold }
-        let heard = (speech?.heard(at: now) ?? false) || now < mouthGivenUntil
+        let heard = (host ? hostAudio.heard(at: now) : (speech?.heard(at: now) ?? false)) || now < mouthGivenUntil
+        hostHeard = host && heard
+        if hostHeard { hostSpokenFrames += 1 }
+        if heard != isSpeaking { isSpeaking = heard; onSpeakingChange?(heard) }
         let f = driver!.tick(i, mouth: spoken ?? pendingMouth, heard: heard); pendingMouth = nil
         let takers = snapshots; snapshots = []
         let c = collector, w = drawable.texture.width, h = drawable.texture.height
@@ -386,12 +593,14 @@ public final class StorkLiveView: MTKView {
 
     #if canImport(UIKit)
     @objc private func tapped(_ g: UITapGestureRecognizer) {
+        guard watermarkTapsEnabled else { return }
         let p = g.location(in: self)
         if isOnNotice(p) { UIApplication.shared.open(Session.keyLink) }
         else if isOnMark(p) { UIApplication.shared.open(AvatarRenderer.markLink) }
     }
     #elseif canImport(AppKit)
     public override func mouseUp(with event: NSEvent) {
+        guard watermarkTapsEnabled else { super.mouseUp(with: event); return }
         var p = convert(event.locationInWindow, from: nil)
         if !isFlipped { p.y = bounds.height - p.y }
         if isOnNotice(p) { NSWorkspace.shared.open(Session.keyLink) }
@@ -404,22 +613,38 @@ public final class StorkLiveView: MTKView {
 import SwiftUI
 
 /// The avatar in SwiftUI. `siteKey`: your free site key from https://www.stork.ai/dashboard/live; not needed in a debug build.
-/// `onView` hands you the view once, for `speak`, `appendAudio`, `stats` and `snapshot`.
+/// Pass a `StorkLiveController` to drive it and observe it from SwiftUI (state, errors, speaking, host audio); or use `onView`, which hands
+/// you the view once, for `speak`, `appendAudio`, `stats` and `snapshot`.
 public struct StorkLiveAvatarView {
     public let avatar: String
     public var siteKey: String?
     /// How the head moves while she is silent (see `StorkLiveView.idle`).
     public var idle: StorkLiveIdle
     public var onView: ((StorkLiveView) -> Void)?
+    /// Drives the view (optional): its settings are applied before the avatar loads, and it publishes what the view does.
+    public var controller: StorkLiveController?
+    /// Expected SHA-256 of the pack (see `StorkLiveAssets`).
+    public var sha256: String?
     public init(avatar: String, siteKey: String? = nil, idle: StorkLiveIdle = .natural, onView: ((StorkLiveView) -> Void)? = nil) { self.avatar = avatar; self.siteKey = siteKey; self.idle = idle; self.onView = onView }
+    public init(avatar: String, siteKey: String? = nil, idle: StorkLiveIdle = .natural, sha256: String? = nil, controller: StorkLiveController, onView: ((StorkLiveView) -> Void)? = nil) {
+        self.avatar = avatar; self.siteKey = siteKey; self.idle = idle; self.sha256 = sha256; self.controller = controller; self.onView = onView
+    }
 
     public final class Coordinator { var avatar = "" }
     public func makeCoordinator() -> Coordinator { Coordinator() }
-    private func make(_ c: Coordinator) -> StorkLiveView { c.avatar = avatar; let v = StorkLiveView(avatar: avatar, siteKey: siteKey); v.idle = idle; onView?(v); return v }
-    private func update(_ v: StorkLiveView, _ c: Coordinator) {
+    @MainActor private func make(_ c: Coordinator) -> StorkLiveView {
+        c.avatar = avatar
+        let v = StorkLiveView(avatar: nil, siteKey: siteKey, device: nil, hostAudio: controller?.hostAudio ?? HostAudioPipeline())
+        v.idle = idle
+        controller?.attach(v)
+        onView?(v)
+        v.load(avatar: avatar, sha256: sha256)
+        return v
+    }
+    @MainActor private func update(_ v: StorkLiveView, _ c: Coordinator) {
         v.siteKey = siteKey                              // used by the next avatar that loads
         if v.idle != idle { v.idle = idle }
-        if c.avatar != avatar { c.avatar = avatar; v.load(avatar: avatar) }
+        if c.avatar != avatar { c.avatar = avatar; controller?.loadingStarted(); v.load(avatar: avatar, sha256: sha256) }
     }
 }
 #if canImport(UIKit)
