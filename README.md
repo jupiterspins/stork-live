@@ -78,6 +78,8 @@ Options for `mount`:
 | `motion` | Default `{ local: true }`: a small model in the page, no server. `{ server: 'wss://…' }` uses a motion server instead. |
 | `delay` | Seconds the sound is held back so lips and voice line up. Default about 0.3 for the in-page model, 0.7 for a server. |
 | `idle` | How the head moves while she is silent. `'natural'` (default): a slow, small sway. `'still'`: only breathing and blinks. `'track'`: the speaking head movement all the time, as before 0.2.1. |
+| `smooth` | How much the lips are smoothed between the model's 40 ms frames, from `0` (as the model gives them) to `1`. Default `0.8`: no flicker, no added delay. |
+| `fps` | Most frames drawn per second, default `60`. Motion is worked out 25 times a second and blended in between. A device that cannot keep up drops to 30 by itself. |
 
 ## Where the mouth numbers come from
 
