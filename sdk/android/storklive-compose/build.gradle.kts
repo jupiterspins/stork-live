@@ -35,7 +35,7 @@ dependencies {
 
 // Published by .github/workflows/publish-android.yml with :storklive (same version). Local: ./gradlew :storklive-compose:publishToMavenLocal
 mavenPublishing {
-    coordinates("ai.stork", "storklive-compose", "0.3.0")
+    coordinates("ai.stork", "storklive-compose", "0.3.1")
     configure(AndroidSingleVariantLibrary(javadocJar = JavadocJar.Empty(), sourcesJar = SourcesJar.Sources(), variant = "release"))
     publishToMavenCentral(automaticRelease = true)
     if (providers.gradleProperty("signingInMemoryKey").isPresent) signAllPublications()

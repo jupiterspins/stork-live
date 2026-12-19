@@ -72,6 +72,8 @@ Stork Live is free for any number of sessions, and each session is counted. Sign
 
 ## Tested
 
+19 December 2026, version 0.3.1 (iOS SDK 0.3.0, Android SDK 0.3.1), native view, release builds of a new React Native 0.88.1 app: on the iPhone 17 Pro simulator and the Pixel 7 emulator the face loaded and `speak({ url })` of a 4 s file gave speaking true, then false with 114 lip frames, 0 late, on both. Not run on a phone.
+
 3 December 2026, native view, by events and lip-frame counts (nobody listened by ear):
 
 | | iPhone 15 Pro Max | Pixel 6 Pro |

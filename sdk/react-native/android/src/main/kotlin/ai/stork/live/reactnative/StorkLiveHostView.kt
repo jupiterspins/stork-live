@@ -41,6 +41,8 @@ class StorkLiveHostView(private val reactContext: ThemedReactContext) : FrameLay
         face.onError = { e -> fail(e) }
         // the SDK calls this when a spoken file has been heard to its end, and after every stop() (its own on pause, too)
         face.onSpeechEnded = { if (speaking && !face.isSpeaking) ended() }
+        // also when the SDK's own answer turns to "not speaking" after a file (Android 0.3.0 could post onSpeechEnded while it still said speaking)
+        face.onSpeakingChanged = { now -> if (!now && speaking && !live && !face.isSpeaking) ended() }
         reactContext.addLifecycleEventListener(this)
     }
 

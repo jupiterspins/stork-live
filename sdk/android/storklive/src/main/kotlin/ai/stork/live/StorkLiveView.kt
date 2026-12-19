@@ -631,7 +631,8 @@ public class StorkLiveView @JvmOverloads constructor(context: Context, attrs: At
             if (sp != null) {
                 mouth = sp.mouth(now, steps); heard = sp.soundHeard(now); spoke = sp.due; if (mouth != null) drivenFrame = sp.lastFrame
                 synchronized(statLock) { lipDrawn = sp.drawn; lipLate = sp.late; lipMsPerSecond = sp.modelMsPerSecond }
-                if (sp.ended(now)) voice.end(sp)
+                // the reply is over: answer "not speaking" before onSpeechEnded is posted, so a listener that checks isSpeaking sees false
+                if (sp.ended(now)) { heard = false; spoke = false; if (speakingNow) { speakingNow = false; main.post { onSpeakingChanged?.invoke(false) } }; voice.end(sp) }
             } else if (host != null && audioMode == AudioMode.HOST) {
                 mouth = host.mouth(now, hostMouth, steps); heard = host.soundHeard(now); spoke = heard; if (mouth != null) drivenFrame = host.lastFrame
                 synchronized(statLock) { lipDrawn = host.drawn; lipLate = host.late; lipMsPerSecond = host.modelMsPerSecond }

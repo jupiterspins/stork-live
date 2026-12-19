@@ -10,7 +10,7 @@ A native port of the [Stork Live](https://www.stork.ai/live) avatar renderer: th
 
 ```kotlin
 dependencies {
-    implementation("ai.stork:storklive:0.3.0")      // Maven Central
+    implementation("ai.stork:storklive:0.3.1")      // Maven Central
 }
 ```
 
