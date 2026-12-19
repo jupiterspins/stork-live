@@ -161,6 +161,41 @@ struct IdleDriver {
         return (pitch, glance, wid)
     }
 
+    // Drawing between the 25-a-second steps (0.2.2, as the web client): `step` runs once per 40 ms step (blinks, head pose),
+    // `frame` once per drawn frame (up to 60 a second) and blends the last two head poses, the blink and the mouth by where the
+    // moment falls. The head is drawn 40 ms behind, which nobody sees, and no longer moves in steps.
+    // The conversation gestures (listening nods, thinking glances, the eyes widening with a nod) are worked out per step as in `tick`
+    // and blended with the head the same way.
+    private var poseA = [Float](repeating: 0, count: 7), poseB = [Float](repeating: 0, count: 7), stepped = false
+    private var widenA = 0.0, widenB = 0.0
+
+    mutating func step(_ i: Int, heard: Bool) {
+        if i - nextBlink >= 4 { nextBlink = i + 62 + Int((random() * 63).rounded(.down)) }
+        let g = gestures(i, heard: heard)
+        headI = headI + 1 < nHead ? headI + 1 : min(50, nHead - 1)
+        var p = headPose(i, heard: heard)
+        if g.pitch != 0 || g.yaw != 0 {
+            let quiet = 1 - talk * talk * (3 - 2 * talk)                          // gestures fade out while she speaks
+            p[0] += Float(g.pitch * quiet); p[1] += Float(g.yaw * quiet)
+        }
+        poseA = stepped ? poseB : p; poseB = p
+        widenA = stepped ? widenB : g.widen; widenB = g.widen; stepped = true
+    }
+
+    /// `fr`: how far this moment is past step `i` (0 to 1). `mouth`: the (smoothed) mouth now, or nil. `dt`: milliseconds since the last drawn frame.
+    mutating func frame(_ i: Int, _ fr: Double, mouth: [Float]?, dt: Double) -> (bs: [Float], pose: [Float]) {
+        let k = dt / 40
+        if let m = mouth, m.count >= KM { lastMouth = retarget(m); blend = min(1, blend + 0.34 * k) } else { blend = max(0, blend - 0.2 * k) }
+        for j in 0..<KM { bs[j] = Float(Double(rest[j]) + blend * (Double(lastMouth[j]) - Double(rest[j]))) }
+        let nb = nextBlink, wb = { (n: Int) -> Double in let b = n - nb; return b >= 0 && b < 4 ? [0.55, 1, 0.75, 0.25][b] : 0 }
+        let w = wb(i) + fr * (wb(i + 1) - wb(i)), wid = widenA + fr * (widenB - widenA)
+        let ew = w > 0 ? w : -0.12 * wid                                         // a slight widening (past "open") never during a blink
+        for q in 0..<KE { bs[KM + q] = Float(Double(eyeOpen[q]) + ew * (Double(eyeClosed[q]) - Double(eyeOpen[q]))) }
+        var pose = [Float](repeating: 0, count: 7)
+        for q in 0..<7 { pose[q] = poseA[q] + Float(fr) * (poseB[q] - poseA[q]) }
+        return (bs, pose)
+    }
+
     private mutating func headPose(_ i: Int, heard: Bool) -> [Float] {
         let tr = head[(headI * 7)..<(headI * 7 + 7)]
         if idle == .track { return Array(tr) }

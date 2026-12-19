@@ -56,7 +56,7 @@ public sealed class StorkLiveError(message: String, cause: Throwable? = null) : 
  * `thermalStatus` is PowerManager's THERMAL_STATUS_* (0 when unknown or before Android 10).
  */
 public data class StorkLivePerformance(
-    /** Pictures a second the view draws now: 25, or 12.5 when throttled. */
+    /** Most pictures a second the view draws now: maxFramesPerSecond (60), or degradedFramesPerSecond (20) when throttled; motion moves on 25 times a second. */
     public val fps: Double,
     /** The largest side, in pixels, of the view's drawing surface; 0 = the view's own size. */
     public val maxSurfacePixels: Int,

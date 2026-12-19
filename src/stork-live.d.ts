@@ -15,6 +15,10 @@ export interface MountOptions {
   /** How the head moves while the avatar is silent. 'natural' (default): a slow, small sway and breathing.
    *  'still': the head holds still and only breathes and blinks. 'track': the talking head movement at all times (before 0.2.1). */
   idle?: IdleMode
+  /** How much the lips are smoothed between the model's 40 ms frames, 0 (as the model gives them) to 1. Default 0.8. */
+  smooth?: number
+  /** Most frames drawn per second, default 60; motion is blended between its 25 steps a second. Drops to 30 by itself on a slow device. */
+  fps?: number
 }
 
 export type IdleMode = 'natural' | 'still' | 'track'

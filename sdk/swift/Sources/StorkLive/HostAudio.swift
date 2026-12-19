@@ -423,6 +423,9 @@ final class HostAudioPipeline: @unchecked Sendable {
         return f >= 0 ? f : nil
     }
 
+    /// When the stream's first sample was pushed (nil: no stream). For tests.
+    var streamAnchor: Double? { lock.lock(); defer { lock.unlock() }; return anchor }
+
     /// The lip frame due at `now`, if it has been produced: 16 controls in the first presenter's space.
     func mouth(at now: Double) -> [Float]? {
         let latency = lipLatency
@@ -432,6 +435,27 @@ final class HostAudioPipeline: @unchecked Sendable {
         if m != nil { _shown += 1 }
         for k in frames.keys where k < f - 2 { frames[k] = nil }
         return m
+    }
+
+    /// The mouth at `now` for a frame drawn between video frames (up to 60 a second), smoothed and blended exactly as
+    /// `SpeechSession.smoothMouth`: each lip frame is mixed with its neighbours ([w, 1 - 2w, w]) and the two either side of `now` are
+    /// blended by where it falls. Counts nothing: `mouth(at:)` is called once per video frame for that.
+    func smoothMouth(at now: Double, w: Double) -> [Float]? {
+        let latency = lipLatency
+        lock.lock(); defer { lock.unlock() }
+        guard let a0 = anchor else { return nil }
+        let x = (now - a0 - latency) * HostAudioPipeline.fps + 0.5, a = Int(x.rounded(.down)), u = Float(x - Double(a))   // frame f is centred on its 40 ms
+        guard a >= 0 else { return nil }
+        let wf = Float(max(0, min(0.25, w)))
+        func s(_ f: Int) -> [Float]? {
+            guard let c = frames[f] else { return nil }
+            if wf == 0 { return c }
+            let p = frames[f - 1] ?? c, n = frames[f + 1] ?? c
+            return (0..<c.count).map { wf * p[$0] + (1 - 2 * wf) * c[$0] + wf * n[$0] }
+        }
+        let A = s(a), B = s(a + 1)
+        if let A = A, let B = B { return (0..<A.count).map { A[$0] + u * (B[$0] - A[$0]) } }
+        return A ?? B
     }
 
     /// Whether speech is being heard at `now` (a 40 ms frame above the threshold less than 0.6 s ago), on the lips' time line.

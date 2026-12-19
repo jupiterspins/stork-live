@@ -68,6 +68,9 @@ export class StorkLive {
     this.bs = new Float32Array(KM + this.KE); this.mouth = new Float32Array(KM); this.tmp = new Float32Array(KM)
     this.frames = new Map(); this.speaking = null; this.blend = 0; this.lastMouth = this.rest.slice()
     this.t0 = performance.now(); this.shown = -1; this.nextBlink = 40; this.headI = Math.floor(Math.random() * (this.nHead - 600)); this.stats = { drawn: 0, late: 0 }
+    this.fps = Math.max(25, Math.min(120, opts.fps || 60)); this.smoothW = Math.max(0, Math.min(1, opts.smooth === undefined ? 0.8 : opts.smooth)) / 4; this.slow = 0; this.missed = 0
+    this.mix = new Float32Array(KM); this.poseA = new Float32Array(7); this.poseB = new Float32Array(7); this.poseNow = new Float32Array(7)
+    { const p = this._headPose(0); this.poseA.set(p); this.poseB.set(p) }
     this._tick = this._tick.bind(this); this.alive = true; requestAnimationFrame(this._tick)
     this._count(canvas, opts)
   }
@@ -139,24 +142,69 @@ export class StorkLive {
     return o
   }
 
-  _tick() {
+  // Smoothed mouth for speech frame f: a short centred window over the model's frames ([w, 1-2w, w], w = smooth/4). The model's
+  // output flickers from one 40 ms frame to the next (a shape, then partly back, then on again); drawn as it is, the lips move
+  // in small hard steps. The frame after f has always arrived by the time f is drawn, so the window adds no delay.
+  _mouthAt(f) {
+    const c = this.frames.get(f); if (!c) return null
+    const w = this.smoothW; if (!w) return c
+    const a = this.frames.get(f - 1) || c, b = this.frames.get(f + 1) || c, o = this.sm || (this.sm = [new Float32Array(KM), new Float32Array(KM)])
+    const out = o[this.smI ^= 1]; for (let j = 0; j < KM; j++) out[j] = w * a[j] + (1 - 2 * w) * c[j] + w * b[j]
+    return out
+  }
+
+  // The audio clock moves in steps of 10 to 45 ms (one audio callback at a time). Between steps it is carried forward by the page
+  // clock, so frames drawn between two steps still move on smoothly; it never runs backwards and never more than 60 ms ahead.
+  _audioNow(sp, now) {
+    const ct = sp.ctx.currentTime
+    if (ct !== sp.ctLast) { sp.ctLast = ct; sp.ctAt = now }
+    let t = ct + Math.min(0.06, (now - sp.ctAt) / 1000)
+    if (sp.tLast !== undefined && t < sp.tLast) t = sp.tLast
+    return (sp.tLast = t)
+  }
+
+  _tick(now) {
     if (!this.alive) return
-    const i = Math.floor((performance.now() - this.t0) / 1000 * FPS)
-    if (i !== this.shown) {
-      this.shown = i
-      // mouth: the speech frame due now if it has arrived, else ease back to rest
-      let m = null; const sp = this.speaking
-      if (sp) { const f = Math.floor((sp.ctx.currentTime - sp.tPlay) * FPS) + 1; if (f >= 0) { m = this.frames.get(f) || null; this.spoken++; if (m) this.stats.drawn++; else if (sp.sent) this.stats.late++; for (const k of this.frames.keys()) { if (k < f - 2) this.frames.delete(k); else break } } }
-      if (m) { this.lastMouth = this._retarget(m).slice(); this.blend = Math.min(1, this.blend + 0.34) } else this.blend = Math.max(0, this.blend - 0.2)
-      for (let j = 0; j < KM; j++) this.bs[j] = this.rest[j] + this.blend * (this.lastMouth[j] - this.rest[j])
-      // eyes: a blink is four frames (closing, closed, opening, nearly open), every 2.5 to 5 seconds
-      const b = i - this.nextBlink, w = b >= 0 && b < 4 ? [0.55, 1, 0.75, 0.25][b] : 0; if (b >= 4) this.nextBlink = i + 62 + Math.floor(Math.random() * 63)
-      for (let k = 0; k < this.KE; k++) this.bs[KM + k] = this.eyeOpen[k] + w * (this.eyeClosed[k] - this.eyeOpen[k])
-      // head: a looping track of real head movement while talking; a slow sway or stillness while silent (_headPose)
-      this.headI = this.headI + 1 < this.nHead ? this.headI + 1 : 50
-      this.g.frame(this.bs, this._headPose(i))
-    }
     requestAnimationFrame(this._tick)
+    now = now || performance.now()
+    // draw at most `fps` times a second (default 60); the motion is worked out per 40 ms and blended in between, so every frame
+    // drawn shows a new in-between pose. If drawing a frame costs this device too much, fall back to 30.
+    // A device that starts missing 40 ms steps draws 30 a second, and one that keeps missing them one frame per step (lips still smoothed).
+    const x0 = (now - this.t0) / 1000 * FPS, i0 = Math.floor(x0)
+    if (this.missed >= 6) { if (i0 === this.shown) return }
+    else { const gap = 1000 / (this.costly || this.missed >= 2 ? 30 : this.fps); if (this.lastDraw !== undefined && now - this.lastDraw < gap - 2) return }
+    const dt = this.lastDraw === undefined ? 40 : Math.min(100, now - this.lastDraw); this.lastDraw = now
+    const x = (now - this.t0) / 1000 * FPS, i = Math.floor(x), fr = x - i
+    const sp = this.speaking
+    if (i !== this.shown) {
+      if (this.shown >= 0 && i - this.shown >= 2 && i - this.shown <= 5) this.missed++   // a longer gap is a hidden tab or a pause, not slowness
+      // once per 40 ms: counting, blinks, head pose (these were always per video frame, and the counts stay per 25 fps frame)
+      this.shown = i
+      if (sp && sp.tPlay !== Infinity) { const f = Math.floor((sp.ctx.currentTime - sp.tPlay) * FPS) + 1; if (f >= 0) { this.spoken++; if (this.frames.get(f)) this.stats.drawn++; else if (sp.sent) this.stats.late++; for (const k of this.frames.keys()) { if (k < f - 2) this.frames.delete(k); else break } } }
+      if (i - this.nextBlink >= 4) this.nextBlink = i + 62 + Math.floor(Math.random() * 63)
+      this.headI = this.headI + 1 < this.nHead ? this.headI + 1 : 50
+      const p = this._headPose(i); this.poseA.set(this.poseB); this.poseB.set(p)
+    }
+    // mouth: the smoothed speech frames either side of this moment, blended by where it falls between them; else ease to rest
+    let m = null
+    if (sp && sp.tPlay !== Infinity) {
+      const t = (this._audioNow(sp, now) - sp.tPlay) * FPS + 0.5, f = Math.floor(t), u = t - f   // frame f is centred on its 40 ms
+      if (f >= 0) {
+        const a = this._mouthAt(f), b = this._mouthAt(f + 1)
+        if (a && b) { const o = this.mix; for (let j = 0; j < KM; j++) o[j] = a[j] + u * (b[j] - a[j]); m = o } else m = a || b
+      }
+    }
+    const k = dt / 40
+    if (m) { this.lastMouth = this._retarget(m).slice(); this.blend = Math.min(1, this.blend + 0.34 * k) } else this.blend = Math.max(0, this.blend - 0.2 * k)
+    for (let j = 0; j < KM; j++) this.bs[j] = this.rest[j] + this.blend * (this.lastMouth[j] - this.rest[j])
+    // eyes: a blink is four frames (closing, closed, opening, nearly open), every 2.5 to 5 seconds, blended between frames
+    const W = [0, 0.55, 1, 0.75, 0.25, 0], wb = (n) => { const b = n - this.nextBlink; return b >= 0 && b < 4 ? W[b + 1] : 0 }, w = wb(i) + fr * (wb(i + 1) - wb(i))
+    for (let q = 0; q < this.KE; q++) this.bs[KM + q] = this.eyeOpen[q] + w * (this.eyeClosed[q] - this.eyeOpen[q])
+    // head: the pose of the last two 40 ms steps, blended (40 ms behind, which nobody sees, and no steps)
+    const P = this.poseNow; for (let q = 0; q < 7; q++) P[q] = this.poseA[q] + fr * (this.poseB[q] - this.poseA[q])
+    const t0 = performance.now(); this.g.frame(this.bs, P); const c = performance.now() - t0
+    this.cost = this.cost === undefined ? c : this.cost * 0.95 + c * 0.05
+    if (!this.costly && this.cost > 12 && ++this.slow > 30) this.costly = true
   }
 
   /** source: a MediaStream or one audio track (microphone, WebRTC, a voice agent), an <audio>/<video> element, or an AudioBuffer. Resolves when it ends (never, for a stream; call stop()). */

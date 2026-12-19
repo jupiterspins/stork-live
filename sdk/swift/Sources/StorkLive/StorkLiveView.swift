@@ -128,11 +128,19 @@ public final class StorkLiveView: MTKView {
 
     private var driver: IdleDriver?
     private var t0 = 0.0, shown = -1
-    private var pendingMouth: [Float]?
+    private var pendingMouth: [Float]?, stepMouth: [Float]?
+    private var lastDraw = -1.0
+    var pacing = FramePacing()                             // the missed-step fallback and the heat cap (FramePacing.swift)
     private var mouthGivenUntil = -Double.infinity       // setMouth counts as speech for the head, held as long as heard sound is
     /// How the head moves while she is silent: `.natural` (default, a slow small sway), `.still` (only breathing and blinks) or `.track`
     /// (the speaking movement all the time, as before 0.2.1). While sound is heard she moves like a speaker in every mode. Can be changed at any time.
     public var idle: StorkLiveIdle = .natural { didSet { applyMotionSettings() } }
+    /// How much the lips are smoothed between the lip model's 40 ms frames, from 0 (as the model gives them) to 1. Default 0.8: no flicker, no added delay.
+    /// Applies to every source of lip frames: `speak`, `appendAudio` and `pushPlayedAudio`.
+    public var smooth: Double = 0.8
+    /// Most frames drawn per second (default 60). Motion is worked out 25 times a second and blended in between; a device that falls behind
+    /// draws 30, then one frame per step. While the device is hot or in Low Power Mode `degradedFramesPerSecond` caps it.
+    public var maxFramesPerSecond: Int = 60 { didSet { applyFrameRate() } }
     private var collector = StatsCollector()
     private var snapshots: [(CGImage?) -> Void] = []
     private var speech: SpeechSession?
@@ -173,10 +181,12 @@ public final class StorkLiveView: MTKView {
     public var watermarkTapsEnabled = true
     /// With Reduce Motion on, she holds her head still (idle `.still`, no nods or glances) and the mark's bird does not fly. Default true.
     public var respectsReduceMotion = true { didSet { applyMotionSettings() } }
-    /// Frames per second asked of the display. The avatar's clock runs at 25; 30 is the nearest rate every display offers.
-    public var normalFramesPerSecond = 30 { didSet { applyFrameRate() } }
-    /// Frames per second while the device is hot (thermal state serious or critical) or in Low Power Mode.
-    public var degradedFramesPerSecond = 15 { didSet { applyFrameRate() } }
+    /// Frames per second asked of the display normally: the same setting as `maxFramesPerSecond` (default 60; motion is blended between
+    /// the avatar's 25 steps a second).
+    public var normalFramesPerSecond: Int { get { maxFramesPerSecond } set { maxFramesPerSecond = newValue } }
+    /// Frames per second while the device is hot (thermal state serious or critical) or in Low Power Mode. Default 20; mouth, blinks and
+    /// head are still blended between steps, and every 25 fps step is still counted.
+    public var degradedFramesPerSecond = 20 { didSet { applyFrameRate() } }
     /// Follow thermal state and Low Power Mode (lower the frame rate). Default true.
     public var degradesUnderPressure = true { didSet { updateDegraded() } }
     /// Whether the view is running degraded now (hot device or Low Power Mode). Watch `onDegradedChange` to fall back to your own UI.
@@ -242,7 +252,7 @@ public final class StorkLiveView: MTKView {
         framebufferOnly = true
         clearColor = MTLClearColorMake(0, 0, 0, 1)
         enableSetNeedsDisplay = false
-        preferredFramesPerSecond = normalFramesPerSecond   // the avatar's own clock is 25 a second; the display's ticks only decide when a new frame is shown
+        preferredFramesPerSecond = maxFramesPerSecond   // the avatar's own clock is 25 a second; frames between its steps are blended
         isPaused = true
         let nc = NotificationCenter.default
         #if canImport(UIKit)
@@ -331,7 +341,7 @@ public final class StorkLiveView: MTKView {
         d.conversation = conversationState
         sayUsage(last: true)                             // the avatar that was on screen until now
         renderer = r; driver = d; collector = StatsCollector()
-        t0 = CACurrentMediaTime(); shown = -1; pendingMouth = nil
+        t0 = CACurrentMediaTime(); shown = -1; pendingMouth = nil; stepMouth = nil; lastDraw = -1; pacing.startGrace(t0)
         applyMotionSettings()
         updatePaused()
         count(face)
@@ -392,11 +402,11 @@ public final class StorkLiveView: MTKView {
         updatePaused()
         #endif
     }
-    @objc private func comingBack() { inBackground = false; updatePaused() }
+    @objc private func comingBack() { inBackground = false; pacing.startGrace(CACurrentMediaTime()); updatePaused() }
 
     private func updatePaused() {
         let pause = renderer == nil || inBackground || window == nil
-        if isPaused != pause { isPaused = pause }
+        if isPaused != pause { isPaused = pause; if !pause { pacing.startGrace(CACurrentMediaTime()) } }   // drawing again: hitches are not slowness
     }
 
     #if canImport(UIKit)
@@ -437,10 +447,18 @@ public final class StorkLiveView: MTKView {
     private func updateDegraded() {
         let p = ProcessInfo.processInfo, thermal = p.thermalState
         let now = degradesUnderPressure && (thermal == .serious || thermal == .critical || p.isLowPowerModeEnabled)
-        if now != isDegraded { isDegraded = now; applyFrameRate(); onDegradedChange?(now, thermal) } else { applyFrameRate() }
+        if now != isDegraded {
+            isDegraded = now
+            if !now { pacing.startGrace(CACurrentMediaTime()) }                       // cooled down: back to the full rate, misses ignored for a moment
+            applyFrameRate(); onDegradedChange?(now, thermal)
+        } else { applyFrameRate() }
     }
+    /// The rate asked of the display: `maxFramesPerSecond` (25…120); 30 once the device has missed steps twice or the graphics chip fell
+    /// behind, one frame per step (25) after six misses; and at most `degradedFramesPerSecond` while hot or in Low Power Mode.
+    /// Misses are ignored for 3 s after a load, a return from the background or a cool-down, and forgotten one per 10 s without one.
+    var targetFramesPerSecond: Int { pacing.target(maxFPS: maxFramesPerSecond, degraded: isDegraded, degradedFPS: degradedFramesPerSecond) }
     private func applyFrameRate() {
-        let fps = max(1, isDegraded ? degradedFramesPerSecond : normalFramesPerSecond)
+        let fps = targetFramesPerSecond
         if preferredFramesPerSecond != fps { preferredFramesPerSecond = fps }
     }
 
@@ -551,21 +569,38 @@ public final class StorkLiveView: MTKView {
 
     public override func draw(_ rect: CGRect) {
         guard let r = renderer, driver != nil else { return }
-        let now = CACurrentMediaTime(), i = Int(((now - t0) * IdleDriver.fps).rounded(.down))
-        guard i != shown, let drawable = currentDrawable else { return }
-        shown = i
-        // mouth: the speech frame due now if it has arrived (else whatever setMouth gave), else ease back to rest
+        let now = CACurrentMediaTime(), x = (now - t0) * IdleDriver.fps, i = Int(x.rounded(.down)), fr = x - Double(i)
+        guard let drawable = currentDrawable else { return }
+        let dt = lastDraw < 0 ? 40 : min(100, (now - lastDraw) * 1000); lastDraw = now
         let host = audioMode == .host
-        let spoken = host ? hostAudio.mouth(at: now) : speech?.mouth(at: now)
-        if spoken == nil, pendingMouth != nil { mouthGivenUntil = now + SpeechSession.speechHold }
-        let heard = (host ? hostAudio.heard(at: now) : (speech?.heard(at: now) ?? false)) || now < mouthGivenUntil
-        hostHeard = host && heard
-        if hostHeard { hostSpokenFrames += 1 }
-        if heard != isSpeaking { isSpeaking = heard; onSpeakingChange?(heard) }
-        let f = driver!.tick(i, mouth: spoken ?? pendingMouth, heard: heard); pendingMouth = nil
+        // once per 40 ms: the speech frame is counted, blinks, head and gestures move on (the counts stay per video frame, 25 a second)
+        let isStep = i != shown
+        if isStep {
+            let skipped = shown >= 0 ? i - shown - 1 : 0, prev = shown
+            // steps this device could not draw in time (a longer gap is a pause, not slowness): 30 a second, then one frame per step.
+            // Not counted while the rate is below 25 on purpose (hot device, Low Power Mode): skipping steps is expected then.
+            if shown >= 0, pacing.stepped(gap: i - shown, now: now, counting: targetFramesPerSecond >= 25) { applyFrameRate() }
+            shown = i
+            let steps = 1 + max(0, min(24, skipped))                                    // skipped steps are counted too (the web client's rule)
+            let spoken = host ? hostAudio.mouth(at: now) : speech?.mouth(at: now, steps: steps)
+            stepMouth = pendingMouth; pendingMouth = nil
+            if spoken == nil, stepMouth != nil { mouthGivenUntil = now + SpeechSession.speechHold }
+            let heard = (host ? hostAudio.heard(at: now) : (speech?.heard(at: now) ?? false)) || now < mouthGivenUntil
+            hostHeard = host && heard
+            if hostHeard { hostSpokenFrames += steps }
+            if heard != isSpeaking { isSpeaking = heard; onSpeakingChange?(heard) }
+            // steps not drawn (a capped rate, a missed step) are still stepped through, so head, blinks and gestures keep their timing
+            if (1...4).contains(skipped) { for k in (prev + 1)..<i { driver!.step(k, heard: heard) } }
+            driver!.step(i, heard: heard)
+        }
+        // every drawn frame (up to 60 a second): the smoothed mouth for this very moment, from the SDK's own speech or from host audio
+        // (else whatever setMouth gave), blended blinks, head and gestures
+        let sw = smooth / 4
+        let smoothed = host ? hostAudio.smoothMouth(at: now, w: sw) : speech?.smoothMouth(at: now, w: sw)
+        let f = driver!.frame(i, fr, mouth: smoothed ?? stepMouth, dt: dt)
         let takers = snapshots; snapshots = []
         let c = collector, w = drawable.texture.width, h = drawable.texture.height
-        let tap = onFrame, frameTime = t0 + Double(i) / IdleDriver.fps
+        let tap = isStep ? onFrame : nil, frameTime = t0 + Double(i) / IdleDriver.fps     // recordings still get one picture per video frame
         let shot: ((CGImage?) -> Void)? = takers.isEmpty && tap == nil ? nil : { im in
             if let tap = tap, let im = im { tap(im, frameTime) }
             if !takers.isEmpty { DispatchQueue.main.async { takers.forEach { $0(im) } } }
@@ -573,7 +608,11 @@ public final class StorkLiveView: MTKView {
         let ok = r.drawLive(bs: f.bs, pose: f.pose, target: drawable.texture, present: drawable, snapshot: shot) { report in
             if !report.failed { c.add(report, started: now, width: w, height: h) }
         }
-        if !ok { c.skip(); snapshots = takers + snapshots }
+        if !ok {
+            c.skip(); snapshots = takers + snapshots
+            // the graphics chip cannot keep up with this many frames: draw 30 a second (still blended)
+            if pacing.refused(now: now) { applyFrameRate() }
+        }
     }
 
     // MARK: the mark and the band are links

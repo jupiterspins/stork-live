@@ -42,7 +42,7 @@ final class SessionTests: XCTestCase {
         var o = Session.Options(siteKey: "pk_stork_abc", face: "a", app: "ai.stork.livetest", debug: false, platform: "ios")
         var j = json(Session.sessionBody(o))
         XCTAssertEqual(j["siteKey"] as? String, "pk_stork_abc"); XCTAssertEqual(j["face"] as? String, "a"); XCTAssertEqual(j["client"] as? String, "ios")
-        XCTAssertEqual(j["version"] as? String, "0.2.1"); XCTAssertEqual(j["platform"] as? String, "ios"); XCTAssertEqual(j["app"] as? String, "ai.stork.livetest")
+        XCTAssertEqual(j["version"] as? String, "0.3.0"); XCTAssertEqual(j["platform"] as? String, "ios"); XCTAssertEqual(j["app"] as? String, "ai.stork.livetest")
         XCTAssertNil(j["debug"], "debug is sent only by a debug build")
         XCTAssertEqual(Set(j.keys), ["siteKey", "face", "client", "version", "platform", "app"], "nothing else is sent")
         // a debug build without one, in a program without a bundle identifier
@@ -218,7 +218,7 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(v.noticeShown, "key"); XCTAssertEqual(v.renderer?.noticeHeight, 40)
         XCTAssertEqual(t.calls.count, 1, "one call per load")
         XCTAssertEqual(t.calls[0].body["face"] as? String, "own"); XCTAssertNil(t.calls[0].body["siteKey"]); XCTAssertNil(t.calls[0].body["debug"])
-        XCTAssertEqual(t.calls[0].body["client"] as? String, Session.platform); XCTAssertEqual(t.calls[0].body["version"] as? String, "0.2.1")
+        XCTAssertEqual(t.calls[0].body["client"] as? String, Session.platform); XCTAssertEqual(t.calls[0].body["version"] as? String, "0.3.0")
         spin(0.2) { false }
         XCTAssertEqual(v.noticeShown, "key", "a failed call changes nothing")
 

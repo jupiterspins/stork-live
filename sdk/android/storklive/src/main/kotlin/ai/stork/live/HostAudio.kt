@@ -279,6 +279,39 @@ internal class HostLipSession(
         }
     }
 
+    private val smA = FloatArray(LipModel.KM); private val smB = FloatArray(LipModel.KM)   // drawing thread
+
+    /**
+     * The mouth at `nowNs` for a frame drawn between video frames (up to 60 a second), smoothed and blended as
+     * [SpeechSession.smoothMouth]: each lip frame mixed with its neighbours ([w, 1 - 2w, w]), the two either side of the moment blended by
+     * where it falls. Copied into `into`, which is returned; no allocation. Counts nothing: [mouth] is called once per video frame for that.
+     */
+    fun smoothMouth(nowNs: Long, w: Double, into: FloatArray): FloatArray? {
+        val t = shownSeconds(nowNs)
+        if (t == Double.NEGATIVE_INFINITY) return null
+        val x = t * FPS + 0.5; if (x.isNaN() || x < 0) return null
+        val a = floor(x).toInt(); val u = (x - a).toFloat(); val wf = w.coerceIn(0.0, 0.25).toFloat()
+        synchronized(lock) {
+            val okA = smoothed(a, wf, smA); val okB = smoothed(a + 1, wf, smB)
+            when {
+                okA && okB -> for (k in 0 until LipModel.KM) into[k] = smA[k] + u * (smB[k] - smA[k])
+                okA -> System.arraycopy(smA, 0, into, 0, LipModel.KM)
+                okB -> System.arraycopy(smB, 0, into, 0, LipModel.KM)
+                else -> return null
+            }
+            return into
+        }
+    }
+
+    private fun made(f: Int): Boolean = f >= 0 && frameNo[f % TABLE] == f                  // lock held
+    private fun smoothed(f: Int, wf: Float, out: FloatArray): Boolean {                      // lock held
+        if (!made(f)) return false
+        val c = (f % TABLE) * LipModel.KM
+        val p = if (made(f - 1)) ((f - 1) % TABLE) * LipModel.KM else c; val n = if (made(f + 1)) ((f + 1) % TABLE) * LipModel.KM else c
+        for (k in 0 until LipModel.KM) out[k] = wf * frameVal[p + k] + (1 - 2 * wf) * frameVal[c + k] + wf * frameVal[n + k]
+        return true
+    }
+
     /** Whether loud sound is in the shown stretch (held [SpeechSession.SPEECH_HOLD] s over pauses): what moves the head like a speaker's. */
     fun soundHeard(nowNs: Long): Boolean {
         val t = shownSeconds(nowNs)

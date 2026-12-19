@@ -303,7 +303,8 @@ final class SpeechSession {
 
     /// Once per video frame: the speech frame due at `now`, if it has arrived. Counts frames drawn and late as the web client does
     /// (a frame is late when its sound is playing and the model has not produced it yet).
-    func mouth(at now: Double) -> [Float]? {
+    /// `steps`: video frames this call stands for (1, or more when the view drew fewer frames than 25 a second and skipped steps; each is counted).
+    func mouth(at now: Double, steps: Int = 1) -> [Float]? {
         guard isOpen else {
             if engine.isRunning, now - closedAt > SpeechSession.engineIdle { engine.pause() }
             return nil
@@ -313,11 +314,31 @@ final class SpeechSession {
         lock.lock(); defer { lock.unlock() }
         let f = Int(((now - tPlay) * SpeechSession.fps).rounded(.down)) + 1
         guard f >= 0 else { return nil }
-        spokenFrames += 1
+        spokenFrames += max(1, min(25, steps))
         let m = frames[f]
         if m != nil { drawn += 1; if firstLip == nil { firstLip = now } } else if Double(f - 1) / SpeechSession.fps < queued { late += 1 }
         for k in frames.keys where k < f - 2 { frames[k] = nil }
         return m
+    }
+
+    /// The mouth at `now` for a frame drawn between video frames: the speech frames either side, each smoothed with its neighbours
+    /// ([w, 1 - 2w, w]; the model's output flickers from one 40 ms frame to the next), blended by where `now` falls. Counts nothing:
+    /// call `mouth(at:)` once per video frame for that.
+    func smoothMouth(at now: Double, w: Double) -> [Float]? {
+        guard isOpen else { return nil }
+        lock.lock(); defer { lock.unlock() }
+        let x = (now - tPlay) * SpeechSession.fps + 0.5, a = Int(x.rounded(.down)), u = Float(x - Double(a))   // frame f is centred on its 40 ms
+        guard a >= 0 else { return nil }
+        let wf = Float(max(0, min(0.25, w)))
+        func s(_ f: Int) -> [Float]? {
+            guard let c = frames[f] else { return nil }
+            if wf == 0 { return c }
+            let p = frames[f - 1] ?? c, n = frames[f + 1] ?? c
+            return (0..<c.count).map { wf * p[$0] + (1 - 2 * wf) * c[$0] + wf * n[$0] }
+        }
+        let A = s(a), B = s(a + 1)
+        if let A = A, let B = B { return (0..<A.count).map { A[$0] + u * (B[$0] - A[$0]) } }
+        return A ?? B
     }
 
     private func resample(_ pcm: [Float], _ rate: Double) throws -> [Float] {

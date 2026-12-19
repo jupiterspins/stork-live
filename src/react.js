@@ -10,12 +10,12 @@
 import { createElement, useEffect, useRef } from 'react'
 import { StorkLive } from './stork-live.js'
 
-export function StorkLiveAvatar({ avatar = 'a', siteKey, audio = null, motion, delay, idle, onReady, onError, style, className }) {
+export function StorkLiveAvatar({ avatar = 'a', siteKey, audio = null, motion, delay, idle, smooth, fps, onReady, onError, style, className }) {
   const canvas = useRef(null), live = useRef(null), wanted = useRef(audio)
   wanted.current = audio
   useEffect(() => {
     let gone = false, mine = null
-    StorkLive.mount(canvas.current, { avatar, siteKey, motion, delay, idle, client: 'react' }).then((l) => {
+    StorkLive.mount(canvas.current, { avatar, siteKey, motion, delay, idle, smooth, fps, client: 'react' }).then((l) => {
       if (gone) return l.destroy()
       mine = live.current = l; if (onReady) onReady(l); if (wanted.current) l.speak(wanted.current)
     }).catch((e) => { if (onError) onError(e); else console.error('stork-live:', e) })

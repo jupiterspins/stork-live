@@ -104,7 +104,8 @@ internal class IdleDriver(avatar: AvatarPack, idle: AvatarPack, mouthControls: I
     }
 
     /** 0..1..0 over a gesture of `len` frames that started at `start` (sin squared). */
-    private fun bump(i: Int, start: Int, len: Int): Double { val u = (i - start).toDouble() / len; return if (u < 0 || u >= 1) 0.0 else sin(PI * u).let { it * it } }
+    private fun bump(i: Int, start: Int, len: Int): Double = bump(i.toDouble(), start, len)
+    private fun bump(i: Double, start: Int, len: Int): Double { val u = (i - start) / len; return if (u < 0 || u >= 1) 0.0 else sin(PI * u).let { it * it } }
 
     /** 0..1 for a look aside: eases in over 8 frames, holds, eases out over the last 10. */
     private fun aside(i: Int): Double {
@@ -139,6 +140,33 @@ internal class IdleDriver(avatar: AvatarPack, idle: AvatarPack, mouthControls: I
         // head: a looping track of real head movement while talking; a slow sway or stillness while silent
         headI = if (headI + 1 < nHead) headI + 1 else min(50, nHead - 1)
         headPose(i, heard)
+    }
+
+    // Drawing between the 25-a-second steps (as the web client 0.2.2): [step] runs once per 40 ms step (blinks, head pose, the
+    // conversation gestures), [frame] once per drawn frame (up to 60 a second) and blends the last two head poses (nods and looks aside
+    // included), the blink, the lifted eyes and the mouth by where the moment falls. The head is drawn 40 ms behind, which nobody sees,
+    // and no longer moves in steps.
+    private val poseA = FloatArray(7); private val poseB = FloatArray(7); private var stepped = false
+
+    fun step(i: Int, heard: Boolean) {
+        gestures(i)
+        if (i - nextBlink >= 4) nextBlink = i + 62 + floor(random() * 63).toInt()
+        headI = if (headI + 1 < nHead) headI + 1 else min(50, nHead - 1)
+        headPose(i, heard)
+        if (stepped) System.arraycopy(poseB, 0, poseA, 0, 7) else System.arraycopy(pose, 0, poseA, 0, 7)
+        System.arraycopy(pose, 0, poseB, 0, 7); stepped = true
+    }
+
+    /** `fr`: how far this moment is past step `i` (0 to 1). `mouth`: the (smoothed) mouth now, or null. `dtMs`: since the last drawn frame. Fills [bs] and [pose]. */
+    fun frame(i: Int, fr: Double, mouth: FloatArray?, dtMs: Double) {
+        val k = dtMs / 40
+        if (mouth != null && mouth.size >= km) { lastMouth = retarget(mouth); blend = min(1.0, blend + 0.34 * k) } else blend = max(0.0, blend - 0.2 * k)
+        for (j in 0 until km) bs[j] = (rest[j] + blend * (lastMouth[j].toDouble() - rest[j])).toFloat()
+        val b0 = i - nextBlink; val b1 = b0 + 1
+        val w0 = if (b0 in 0..3) BLINK[b0] else 0.0; val w1 = if (b1 in 0..3) BLINK[b1] else 0.0; var w = w0 + fr * (w1 - w0)
+        if (gKind == 2 && w == 0.0) w = -0.12 * bump(i + fr, gStart, gLen)        // the lifted eyes, blended too (never during a blink)
+        for (q in 0 until ke) bs[km + q] = (eyeOpen[q] + w * (eyeClosed[q].toDouble() - eyeOpen[q])).toFloat()
+        for (q in 0 until 7) pose[q] = (poseA[q] + fr * (poseB[q] - poseA[q])).toFloat()
     }
 
     private fun headPose(i: Int, heard0: Boolean) {

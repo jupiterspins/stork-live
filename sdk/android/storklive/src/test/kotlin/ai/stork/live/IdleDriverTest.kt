@@ -34,6 +34,17 @@ class IdleDriverTest {
         d.tick(1, null, heard = true); assertArrayEquals(head.copyOfRange(952 * 7, 953 * 7), d.pose, 0f)
     }
 
+    @Test fun drawnFramesBlendBetweenSteps() {
+        val d = IdleDriver(idle, idle, 16, { 0.5 }).also { it.idle = StorkLiveIdle.TRACK }
+        d.step(0, false); d.step(1, false)                                                   // head rows 951, 952
+        d.frame(1, 0.5, null, 20.0)
+        for (q in 0 until 7) assertEquals(head[951 * 7 + q] + 0.5f * (head[952 * 7 + q] - head[951 * 7 + q]), d.pose[q], 1e-6f)
+        // the mouth moves by 0.34 per 40 ms, so half that in 20 ms
+        val rest = idle.floats("rest"); val m = rest.copyOf(16); m[0] = rest[0] - 3
+        d.frame(1, 0.5, m, 20.0)
+        assertEquals((rest[0] + 0.17 * (m[0] - rest[0])).toFloat(), d.bs[0], 1e-5f)
+    }
+
     @Test fun silentHeadHardlyMoves() {
         val t = speed(run(StorkLiveIdle.TRACK) { false }.first, 0, 500)
         val n = speed(run(StorkLiveIdle.NATURAL) { false }.first, 0, 500)

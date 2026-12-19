@@ -45,6 +45,9 @@ public final class StorkLiveController: ObservableObject {
     public var lipSilenceThreshold: Double = SpeechSession.speechLevel { didSet { view?.lipSilenceThreshold = lipSilenceThreshold } }
     /// See `StorkLiveView.watermarkTapsEnabled`.
     public var watermarkTapsEnabled = true { didSet { view?.watermarkTapsEnabled = watermarkTapsEnabled } }
+    /// See `StorkLiveView.smooth` and `maxFramesPerSecond`.
+    public var smooth: Double = 0.8 { didSet { view?.smooth = smooth } }
+    public var maxFramesPerSecond: Int = 60 { didSet { view?.maxFramesPerSecond = maxFramesPerSecond } }
 
     /// The view, once SwiftUI has made it.
     public private(set) weak var view: StorkLiveView?
@@ -58,6 +61,7 @@ public final class StorkLiveController: ObservableObject {
         view = v
         v.audioMode = audioMode; v.sessionPolicy = sessionPolicy; v.telemetryEnabled = telemetryEnabled; v.conversationState = conversationState
         v.lipInputGain = lipInputGain; v.lipSilenceThreshold = lipSilenceThreshold; v.watermarkTapsEnabled = watermarkTapsEnabled
+        v.smooth = smooth; v.maxFramesPerSecond = maxFramesPerSecond
         v.onReady = { [weak self] in self?.phase = .ready; self?.error = nil }
         v.onError = { [weak self] e in let w = StorkLiveError.wrap(e); self?.error = w; self?.phase = .failed(w) }
         v.onLoadProgress = { [weak self] p in if case .loading = self?.phase { self?.phase = .loading(p) } }
