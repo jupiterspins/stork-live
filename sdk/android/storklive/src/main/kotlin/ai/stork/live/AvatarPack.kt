@@ -145,7 +145,8 @@ public class AvatarPack(manifestJson: String, blob: ByteArray) {
 
         /**
          * Downloads (or reads) an avatar. Blocks: call it off the main thread.
-         * With [cacheDir], a downloaded file is kept there and read from there the next time.
+         * With [cacheDir], a downloaded file is kept there and read from there the next time (and never checked again: [StorkLiveAssets]
+         * keeps files by address and version, checks hashes and picks up updates, and is what [StorkLiveView.load] uses since 0.3.0).
          */
         public fun fetch(avatar: String, cacheDir: File? = null): AvatarPack {
             val base = address(avatar)
@@ -163,6 +164,8 @@ public class AvatarPack(manifestJson: String, blob: ByteArray) {
             try {
                 if (c.responseCode != 200) throw IOException("$url answered ${c.responseCode}")
                 val data = c.inputStream.use { it.readBytes() }
+                val length = c.contentLengthLong
+                if ((length >= 0 && data.size.toLong() != length) || data.isEmpty()) throw StorkLiveError.Truncated(url, length, data.size.toLong())   // a cut-off download is never kept
                 if (cache != null) { cache.parentFile?.mkdirs(); val tmp = File(cache.path + ".part"); tmp.writeBytes(data); tmp.renameTo(cache) }
                 return data
             } finally { c.disconnect() }

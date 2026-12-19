@@ -2,7 +2,7 @@
 
 A native port of the [Stork Live](https://www.stork.ai/live) avatar renderer: the same ~137,600 Gaussians, drawn with OpenGL ES 3.0 instead of WebGL2, in Kotlin. Android 8.0+ (API 26), no third-party dependencies.
 
-**Status: first working version, measured on one phone (Pixel 6 Pro).** She idles and she speaks: give the view speech samples and her lips follow them, with the sound played in step. The picture matches the web renderer's (52 dB PSNR, no pixel off by more than 4 of 255), the lip model's output is identical to the web client's, and the mark of free avatars is drawn. **With the web client's shaders unchanged it does not reach 25 pictures a second on that phone** (18 to 19; the phone was also hot, see the numbers). An optional, two-line change to the vertex shader gives the same pixels at 24 to 25 a second; it is off by default.
+**Status: first working version, measured on one phone (Pixel 6 Pro).** She idles and she speaks: give the view speech samples and her lips follow them, with the sound played in step. The picture matches the web renderer's (52 dB PSNR, no pixel off by more than 4 of 255), the lip model's output is identical to the web client's, and the mark of free avatars is drawn. **With the web client's shaders unchanged it does not reach 25 pictures a second on that phone** (18 to 19; the phone was also hot, see the numbers). A two-line change to the vertex shader (`tightQuads`) gives the same pixels at 24 to 25 a second; it was optional when this was written and has been the default since 0.2.0 (see below).
 
 **Since these measurements `tightQuads` is on by default** (the same change is now in the web and Swift renderers). The "web shader" columns below are the old default; set `tightQuads = false` to reproduce them.
 
@@ -10,7 +10,7 @@ A native port of the [Stork Live](https://www.stork.ai/live) avatar renderer: th
 
 ```kotlin
 dependencies {
-    implementation("ai.stork:storklive:0.2.2")      // Maven Central
+    implementation("ai.stork:storklive:0.3.0")      // Maven Central (0.3.0: this branch, not yet released)
 }
 ```
 
@@ -45,6 +45,78 @@ While sound is heard she moves her head like a speaker. Between sentences, and i
 
 Call `face.onResume()` / `face.onPause()` from your activity (it is a `GLSurfaceView`), and `face.destroy()` when done. `face.stats` reports frames drawn and skipped, processor and graphics-chip time per frame (mean and 95th percentile), lip frames drawn and late, and the lip model's cost. `face.tightQuads = true` before `load()` turns on the faster quads described below.
 
+Since 0.3.0 the view can follow a lifecycle instead: `face.bindLifecycle(lifecycleOwner)` pauses drawing and speech on ON_STOP, resumes on ON_START and calls `destroy()` on ON_DESTROY (the library is compiled against `androidx.lifecycle:lifecycle-common` but does not bring it in; any app with a `LifecycleOwner` has it). Without it, the view also frees itself when it is detached from an Activity that is finishing (`releaseWhenActivityFinishes`, default true). A second `load()` while one is still loading now replaces it (before 0.3.0 it was silently ignored); `isLoading` and `onLoadProgress(bytes, total)` report the download.
+
+## Lips only: your app plays the sound (a LiveKit / WebRTC call)
+
+When the voice already comes out of your own audio path (a WebRTC call with `USAGE_VOICE_COMMUNICATION` and echo cancellation, your own player), the view must not play it a second time. Switch it to **host-audio mode** and tell it what was played:
+
+```kotlin
+face.audioMode = AudioMode.HOST            // the view creates no AudioTrack and never requests audio focus
+
+// livekit-android 2.x: a sink on the agent's remote audio track
+val sink = object : AudioTrackSink {       // livekit.org.webrtc.AudioTrackSink
+    override fun onData(audioData: ByteBuffer, bitsPerSample: Int, sampleRate: Int, numberOfChannels: Int, numberOfFrames: Int, absoluteCaptureTimestampMs: Long) {
+        face.pushPlayedAudio(audioData, bitsPerSample, sampleRate, numberOfChannels, numberOfFrames)
+    }
+}
+remoteAudioTrack.addSink(sink)             // and removeSink(sink) when the call ends
+
+face.flush()                               // barge-in: the user interrupted, forget what was pushed and not yet on her lips
+face.setConversationState(ConversationState.LISTENING)   // optional: nods while the user talks, a look aside while THINKING
+```
+
+- `pushPlayedAudio` may be called from any thread, including WebRTC's audio thread. It copies the samples out of the buffer before it returns (WebRTC reuses it), mixing the channels to mono in the same pass, into a ring buffer allocated up front: **no allocation on that path** (a unit test measures it), and only a short lock. 16-bit (signed little-endian, what WebRTC delivers whatever the `ByteBuffer`'s own byte order says), 32-bit float and 8-bit samples; any rate; the buffer's position is not changed. There are also `ShortArray` and `FloatArray` overloads. Pushes before an avatar has loaded are ignored.
+- A worker thread of its own converts to the lip model's 16 kHz and runs the model; the mouth is drawn at 25 pictures a second and closes in silence (the model's silence gate, `mouthGateThreshold`; the size of the movement is `mouthGain`). Loud sound also moves the head like a speaker's (`isSpeaking`, `onSpeakingChanged`).
+- `speak` / `appendAudio` throw in this mode; `pushPlayedAudio` throws in the default `AudioMode.MANAGED`.
+
+### Keeping lips and voice together
+
+A pushed piece is taken to be heard when it is pushed (`AudioTrackSink.onData` runs when the mixer takes the sound for the loudspeaker). The lip model needs to hear a little of what comes after a sound before it can shape the mouth for it (its look-ahead and analysis window), so **the lips trail the pushed sound by `lipLatencyMs`: about 265 ms** (look-ahead 80 ms + window and convolutions 155 ms + 30 ms for the worker; computed, and checked in `HostAudioTest` with the clock stepped by hand; not yet measured on a phone).
+
+People notice sound leading the picture by more than about 45 ms (lips lagging is tolerated somewhat more). What the listener actually sees is `lipLatencyMs` minus the output latency after the sink (the device's buffer: tens of ms on the loudspeaker, often 150 to 250 ms on Bluetooth). So:
+
+1. **Best: delay the playout by `lipLatencyMs`** (minus your output latency) so the sound reaches the ear when the mouth moves. With your own player that is a delay line before the AudioTrack. **LiveKit Android does not offer a playout delay** for remote tracks as far as we know (its audio device module plays what the mixer gives it; the `AudioTrackSink` route itself is the one discussed in livekit/client-sdk-android issue 681); doing it means a custom audio device module, which we have not built or tested.
+2. **On Bluetooth** the headset's own latency already makes up most of the gap.
+3. **Otherwise accept the lead on the loudspeaker** (about 200 ms: noticeable on a close-up face, less so on a small avatar), or give the avatar the sound earlier than the call plays it: if your agent can send its speech audio ahead (a data stream), push that instead of the played sound, at the moment it is due to be heard.
+4. `setMouth(controls)` takes ready-made mouth controls (16 numbers per frame, as the Swift package's `setMouth`) if you compute them elsewhere.
+
+## The managed voice (`AudioMode.MANAGED`, the default)
+
+- Since 0.3.0 the sound is **played at the rate you give it** (24 kHz stays 24 kHz); only the lip model's copy is converted to 16 kHz. Before, the 16 kHz copy was played (narrow-band).
+- `audioAttributes` (default `USAGE_MEDIA` / `CONTENT_TYPE_SPEECH`; `USAGE_VOICE_COMMUNICATION` is allowed) and `preferredDevice` apply from the next stream; `volume` applies at once.
+- `requestAudioFocus` (default true): transient focus while she speaks. Another app's short sound ducks her voice; a transient loss pauses voice and lips together; a permanent loss stops her. Unplugging a headset (`ACTION_AUDIO_BECOMING_NOISY`) stops her too.
+
+## Avatar files, integrity, telemetry
+
+- Downloads are kept in the app's **files** folder (`files/stork-live/avatars`, not the cache folder), one folder per address + version + expected hash. A download is written to a `.part` file and kept only when complete: its length must match `Content-Length` and it must not be empty (a cut-off download raises `StorkLiveError.Truncated`), and with an expected SHA-256 it must match (`StorkLiveError.IntegrityMismatch`; the file is deleted). The free library's `@1` address moves with each release, so a copy without a pinned hash or version is checked again after `StorkLiveAssets.revalidateAfterMs` (24 h) with a conditional request (nothing is downloaded if unchanged); offline the kept copy is used.
+- `face.load("a", sha256 = "…")`; `StorkLiveAssets.prefetch(context, "a", sha256) { bytes, total -> }` (suspending, plain Kotlin: no kotlinx.coroutines; cancelling the caller does not stop a download in progress) or `prefetchBlocking`; `face.load("asset:///faces/anna")` reads `faces/anna.json` / `.bin` from your APK; `StorkLiveAssets.libraryBaseUrl` points the free library elsewhere; `StorkLiveAssets.clearCache(context)`.
+- Errors are `StorkLiveError` (`Network`, `Truncated`, `IntegrityMismatch`, `Unsupported`, `Render`) or `AvatarPackException` for a file that is not an avatar.
+- `telemetryEnabled = false` sends nothing at all (the band for a release build without a key is decided on the device and still shows); `telemetryEndpoint` changes where sessions are reported.
+
+## Heat, battery, devices, accessibility
+
+- The view asks the Choreographer for a callback only when the next picture is due (about 25 wake-ups a second instead of one per vsync on a 120 Hz screen); it always drew only 25 pictures a second.
+- `adaptivePerformance` (default true): at thermal status "severe" (`PowerManager.addThermalStatusListener`, Android 10+) or in battery saver it draws 12.5 pictures a second (the clock still steps through every frame, so blinks and head movement keep their timing); the drawing surface is limited to 720 px at "moderate" and 512 px at "severe". `performance` / `onPerformanceChanged` report it; `suggestFallback` turns true at "critical", for showing a still picture instead.
+- `StorkLive.canRender(context)`: OpenGL ES 3.0 present and enough memory (a heuristic). Without OpenGL ES 3.0 `load` reports `StorkLiveError.Unsupported` instead of crashing.
+- Accessibility: `contentDescription` defaults to "AI avatar" (set your own), and the view is important for accessibility. With the system's "Remove animations" (`ANIMATOR_DURATION_SCALE` = 0) she holds her head still and makes no gestures, the lips still move (`respectReduceMotion`). `watermarkTapsEnabled = false` stops taps on the mark and the band from opening links.
+
+## Jetpack Compose
+
+A separate artifact, so that apps without Compose never get it through `ai.stork:storklive`: `ai.stork:storklive-compose` (module `storklive-compose`, not yet published; it brings `compose-ui` 1.7.6 and `lifecycle-runtime-compose` 2.8.7 as minimums, your newer versions win).
+
+```kotlin
+val avatar = rememberStorkLiveState()
+StorkLiveAvatar("a", Modifier.size(240.dp), state = avatar, siteKey = "pk_stork_…", audioMode = AudioMode.HOST,
+    conversationState = if (userTalking) ConversationState.LISTENING else ConversationState.IDLE)
+if (avatar.isLoading) LinearProgressIndicator(progress = { avatar.progress ?: 0f })
+avatar.error?.let { Text("No avatar: ${it.message}") }
+// avatar.view?.pushPlayedAudio(...) / speak(...) / flush()
+```
+
+It pauses drawing while the screen is stopped and destroys the view when the composable leaves (`AndroidView`'s `onRelease`).
+
+
 The app needs the `INTERNET` permission to download avatars (the library's manifest asks for it). Avatar files: the free library is the npm package [`stork-live-avatars`](https://www.npmjs.com/package/stork-live-avatars), served by jsDelivr; a downloaded avatar is kept in the app's cache folder.
 
 ## Site key and what is counted
@@ -77,10 +149,10 @@ To see what was sent and answered in a release build: `adb shell setprop log.tag
 - **Speed with the web shader on a Mali chip.** See the numbers: 18 to 19 pictures a second on a (hot) Pixel 6 Pro; the graphics chip needs about 50 ms per picture. `tightQuads` fixes it on that phone without changing a pixel, but it is a change to the web shader, so it is off until someone decides.
 - **Measured on one phone only**, and that phone reported thermal status "severe" throughout because of another app. No other graphics chip (Adreno, PowerVR, Xclipse, older Mali) has run this code. A chip without a float render target (`EXT_color_buffer_half_float` or `EXT_color_buffer_float`) is refused with an error; there is no fallback.
 - **Lip sync was checked against the audio clock, not by ear or with a microphone.** The test runs had the volume at 0.
-- **No microphone helper and no motion server.** `appendAudio` takes samples; capturing a microphone or a WebRTC track is up to the app. `ServerMotion` of the web client is not ported.
+- **No microphone helper and no motion server.** `appendAudio` and `pushPlayedAudio` take samples; capturing a microphone or a WebRTC track is up to the app. `ServerMotion` of the web client is not ported.
 - A live stream's last frames: the model needs sound that comes after a frame (two frames of look-ahead), so when a stream simply stops, its last few frames are never made and are counted as late until `stop()`. (A file gets trailing silence, as the web client's audio graph provides.)
-- The sound is played at 16 kHz mono, as the web client plays it.
-- No audio focus handling, no reaction to a headset being unplugged.
+- Since 0.3.0 the sound is played at its own rate (before: 16 kHz mono, as the web client plays it).
+- **0.3.0 additions (host-audio mode, focus, lifecycle, frame pacing, heat, Compose, conversation states) are unit-tested on the desktop JVM only**: not yet run on a phone. The listening nods, lifted eyes (a brow-raise stand-in: the rig has no brow controls) and looks aside are sized from the presenter's own head movement but have not been looked at on screen.
 - The avatar's whole file (13.7 MB) stays in memory while the view lives, so that the textures can be rebuilt after the graphics context is lost.
 - The mark's bird is drawn by `android.graphics` where the web uses a 2D canvas: same place, size, angle and timing, but its outline is smoothed slightly differently (see the numbers). The bird's drop shadow while flying is built by hand (a blurred copy of its alpha).
 - Version 0.1.0 is on Maven Central (released 2 December 2026, and installed from there into a fresh project). Version 0.2.0 added the site key and counted sessions (3 December 2026). Version 0.2.1 fixes a crash on start when the avatar file is already cached and the surface is not up yet. Version 0.2.2 (18 December 2026) moves the head like a speaker only while sound is heard, and sways slowly or holds still between sentences (`idle`).
@@ -104,7 +176,7 @@ To use the library from another project, include the `storklive` folder as a mod
 
 ## The public interface
 
-The module is compiled in Kotlin's explicit-API mode. Public: `StorkLiveView` (with `siteKey` and `idle`), `StorkLiveIdle` and `StorkLiveStats`; `AvatarPack` (and `AvatarPackException`) for loading an avatar yourself; `AvatarRenderer` with `OffscreenGl` for drawing pictures without a view; `LipModel`, `LocalMotion` and `LipFrames` for the mouth controls alone; `readWav`. Everything else (`AvatarRig`, `DrawOrder`, `IdleDriver`, `Resampler`, the shaders, the mark and the band, the audio session, the counted session) is `internal`.
+The module is compiled in Kotlin's explicit-API mode. Public: `StorkLiveView` (with `siteKey`, `idle`, and since 0.3.0 `audioMode`, `pushPlayedAudio`, `flush`, `lipLatencyMs`, `setMouth`, `setSpeaking`, `setConversationState`, the audio, telemetry, performance and accessibility settings), `bindLifecycle`, `AudioMode`, `ConversationState`, `StorkLiveError`, `StorkLivePerformance`, `StorkLiveAssets`, `StorkLive.canRender`, `StorkLiveIdle` and `StorkLiveStats`; `AvatarPack` (and `AvatarPackException`) for loading an avatar yourself; `AvatarRenderer` with `OffscreenGl` for drawing pictures without a view; `LipModel`, `LocalMotion` and `LipFrames` for the mouth controls alone; `readWav`. Everything else (`AvatarRig`, `DrawOrder`, `IdleDriver`, `Resampler`, the shaders, the mark and the band, the audio sessions and the host-audio ring, the download store, the counted session) is `internal`; the idle behaviour is driven through the view (`idle`, `setConversationState`, `setMouth`).
 
 ## Publishing
 
@@ -212,7 +284,7 @@ Nothing else changes. On the Pixel 6 Pro the pictures are byte-identical and the
 - The order buffer is replaced (`glBufferData`) rather than overwritten, so the driver need not wait for a frame in flight.
 - The mark is drawn into a bitmap with `android.graphics.Canvas`, converted to not-premultiplied bytes (what WebGL gets from a 2D canvas) and uploaded; large images are shrunk in two steps (nearest half-size copy that is still large enough, then smoothly), as in the Swift port.
 - Speaking: a sentence given whole is handed to the lip model all at once, not in real time, so its frames are never late; the frame clock is the AudioTrack's playback position rather than a time fixed when the first sound arrives.
-- `tightQuads` (off by default), above.
+- `tightQuads` (on by default since 0.2.0; `false` gives the web shader), above.
 
 ## Tests
 
@@ -220,4 +292,4 @@ Nothing else changes. On the Pixel 6 Pro the pictures are byte-identical and the
 ./gradlew test
 ```
 
-`AvatarPackTest`: each encoding against values worked out by hand from `src/pack.js`'s formulas, refusal of a newer format and of broken files, and a real library face (read from `$STORKLIVE_AVATARS`, or a `stork-live-avatars` folder next to this repository; skipped without it). `LipModelTest`: the JavaScript track, piece-size independence, the delay rule, the resampler. `IdleDriverTest`: the head while silent (natural, still, the old track) and while sound is heard, and no jump at the switches. `SessionTest`: counted sessions against a small server on the same machine: the exact fields sent, no `Origin`, the band's rules (at once without a key, when the server says so, never in a debug build), usage only with a session and only when the total grew, and that failures are silent.
+`AvatarPackTest`: each encoding against values worked out by hand from `src/pack.js`'s formulas, refusal of a newer format and of broken files, and a real library face (read from `$STORKLIVE_AVATARS`, or a `stork-live-avatars` folder next to this repository; skipped without it). `LipModelTest`: the JavaScript track, piece-size independence, the delay rule, the resampler. `IdleDriverTest`: the head while silent (natural, still, the old track) and while sound is heard, and no jump at the switches. `SessionTest`: counted sessions against a small server on the same machine: the exact fields sent, no `Origin`, the band's rules (at once without a key, when the server says so, never in a debug build), usage only with a session and only when the total grew, that failures are silent, and that `telemetryEnabled = false` makes no request at all. `HostAudioTest`: the ring buffer (order across the wrap, dropping the oldest), the copy out of direct and heap `ByteBuffer`s (16-bit little-endian whatever the buffer's byte order, 32-bit float, stereo downmix, position untouched), 48 kHz stereo to 16 kHz (a tone comes through at over 30 dB SNR), the lips appearing about `lipLatencyMs` after the pushed sound and resting in silence, `flush`, and no allocation per push. `VoiceTest` (fake AudioTrack and audio focus): host mode creates no AudioTrack and asks for no focus; managed speech plays at the source rate with the samples untouched; ducking and focus loss. `AvatarStoreTest` (a local server): download once, a wrong hash refused and deleted, a cut-off download refused and not kept, conditional revalidation and updates under a moving address, offline use, typed errors. `IdleDriverTest` also covers the listening gestures' rate, the look aside while thinking, and "Remove animations".

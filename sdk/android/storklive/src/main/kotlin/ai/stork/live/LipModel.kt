@@ -148,6 +148,10 @@ public class LocalMotion(weights: AvatarPack, rest: FloatArray?) {
     private val rest: FloatArray? = rest?.clone()
     /** Seconds the sound must be held back so that the lips are ready when it is heard: the look-ahead plus working time. */
     public val delay: Double = (net.lookAhead * 40 + 75 + 60) / 1000.0
+    /** Loudness (RMS of a 40 ms frame, full scale 1) above which the silence gate opens the mouth. The web client's 0.012. */
+    @Volatile public var gateThreshold: Double = 0.012
+    /** How far the mouth moves away from rest: 1 = as the model says, below 1 smaller, above 1 larger. Applies with the gate (a rest pose). */
+    @Volatile public var gain: Double = 1.0
     private var rms = DoubleArray(256); private var nRms = 0
     private var acc = FloatArray(0); private var gate = 0.0
 
@@ -167,8 +171,9 @@ public class LocalMotion(weights: AvatarPack, rest: FloatArray?) {
             val (f, y) = fy
             if (rest != null) {
                 var loud = 0.0; for (k in max(0, f - 2) until min(nRms, f + 4)) loud = max(loud, rms[k])
-                val tgt = if (loud > 0.012) 1.0 else 0.0; gate = if (tgt > gate) tgt else max(0.0, gate - 0.17)
-                for (j in 0 until LipModel.KM) y[j] = (rest[j] + gate * (y[j].toDouble() - rest[j])).toFloat()
+                val tgt = if (loud > gateThreshold) 1.0 else 0.0; gate = if (tgt > gate) tgt else max(0.0, gate - 0.17)
+                val k = gate * gain
+                for (j in 0 until LipModel.KM) y[j] = (rest[j] + k * (y[j].toDouble() - rest[j])).toFloat()
             }
             System.arraycopy(y, 0, v, i * LipModel.KM, LipModel.KM)
         }

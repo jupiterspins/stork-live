@@ -69,7 +69,7 @@ void main() {
 }"""
 
     /**
-     * VS with a tighter quad per Gaussian (an option of AvatarRenderer, off by default). The web shader draws a square that holds the splat out
+     * VS with a tighter quad per Gaussian (an option of AvatarRenderer, on by default since 0.2.0). The web shader draws a square that holds the splat out
      * to 3.33 standard deviations of its longer axis. Here the quad is the upright box around the part of the splat the fragment shader keeps
      * at all (alpha >= 1/255, which depends on the splat's opacity), so fewer pixels are shaded and thrown away. The pixels that are kept are the same.
      */

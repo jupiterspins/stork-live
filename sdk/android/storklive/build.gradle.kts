@@ -38,6 +38,8 @@ android {
 }
 
 dependencies {
+    // only for the bindLifecycle extension (Lifecycle.kt): compiled against, not brought into the app; an app that has a LifecycleOwner has it
+    compileOnly("androidx.lifecycle:lifecycle-common:2.6.2")
     testImplementation("junit:junit:4.13.2")
 }
 
@@ -49,7 +51,7 @@ dependencies {
 //   ORG_GRADLE_PROJECT_signingInMemoryKey / ORG_GRADLE_PROJECT_signingInMemoryKeyPassword  the armoured private key and its passphrase
 // Nothing is signed unless signingInMemoryKey is set, so local runs need no key. Central itself refuses unsigned files.
 mavenPublishing {
-    coordinates("ai.stork", "storklive", "0.2.2")
+    coordinates("ai.stork", "storklive", "0.3.0")
     // the release AAR, its sources, and an empty javadoc jar (Central requires the file, not its contents; the sources jar carries the KDoc)
     configure(AndroidSingleVariantLibrary(javadocJar = JavadocJar.Empty(), sourcesJar = SourcesJar.Sources(), variant = "release"))
     // upload to the Central Portal, wait for its validation, and release without a click in the portal

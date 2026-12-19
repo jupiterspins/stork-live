@@ -14,4 +14,5 @@ dependencyResolutionManagement {
 }
 rootProject.name = "stork-live-android"
 include(":storklive")
+include(":storklive-compose")
 include(":demo")

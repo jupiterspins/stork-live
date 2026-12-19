@@ -1,50 +1,61 @@
 // Speaking: sound goes to the lip model at once and to the loudspeaker a moment later, so the lips and the voice line up.
 // A port of `speak` in src/stork-live.js, with AudioTrack where the web client uses Web Audio.
 //
+// Since 0.3.0 the sound is played at the rate it comes in (the first piece's rate; a later piece at another rate is converted to it),
+// and only the lip model's copy is converted to 16 kHz. The output stream is a PcmOut (an AudioTrack, see AudioOut.kt) made by a
+// factory, and audio focus is a FocusControl, so this file has no Android dependency and is unit-tested with fakes.
+//
 // The rule is the web client's: the model needs `delay` seconds of head start (its look-ahead plus its working time), so the sound is
 // held back by `delay`, and video frame f is due when the listener hears stream time (f - 1) / 25. Here the hold-back is `delay` seconds
 // of silence written to the AudioTrack ahead of the first sample, and "what the listener hears now" is read from the AudioTrack's own
 // clock (AudioTrack.getTimestamp), which includes the output latency of the phone, of a Bluetooth headset, and any stall of the stream.
 package ai.stork.live
 
-import android.media.AudioAttributes
-import android.media.AudioFormat
-import android.media.AudioTimestamp
-import android.media.AudioTrack
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.LinkedBlockingQueue
 import kotlin.math.floor
-import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
-internal class SpeechSession(private val motion: LocalMotion, private val lips: ExecutorService, volume: Float, delaySeconds: Double?) {
+internal class SpeechSession(
+    private val motion: LocalMotion, private val lips: ExecutorService, volume: Float, delaySeconds: Double?,
+    private val outFactory: PcmOutFactory,
+    private val focus: FocusControl? = null,
+    /** called (any thread) when another app took the audio focus for good: the caller stops this session */
+    private val onFocusLost: () -> Unit = {},
+) {
     companion object {
         const val RATE = LipModel.SAMPLE_RATE; const val FPS = 25.0; private val END = FloatArray(0)
         /** Loudness above which a piece of sound counts as speech, and how long that holds over a pause. */
         const val SPEECH_LEVEL = 0.012; const val SPEECH_HOLD = 0.6
+        /** volume while another app talks over us (focus lost, may duck) */
+        const val DUCKED = 0.25f
     }
 
     /** Seconds the sound is held back. */
     val delay: Double = delaySeconds ?: motion.delay
-    private val lead = (delay * RATE).roundToInt()               // frames of silence ahead of sample 0
-    private val track: AudioTrack
+    private var out: PcmOut? = null                               // made with the first piece, at its rate
+    @Volatile private var outRate = 0
+    private var lead = 0                                          // frames (at outRate) of silence ahead of sample 0
     private val queue = LinkedBlockingQueue<FloatArray>()
-    private val writer: Thread
+    private var writer: Thread? = null
     private val lock = Any()
     private val frames = HashMap<Int, FloatArray>()
-    private var resampler: Resampler? = null
+    private var resampler: Resampler? = null                      // to 16 kHz, for the lip model
+    private var playResampler: Resampler? = null                  // a piece at another rate than the first: to the output's rate
     @Volatile private var active = true
     @Volatile private var started = false
     @Volatile private var allWritten = false                      // a finite stream has been handed over in full
-    @Volatile private var written = 0L                            // frames handed to the AudioTrack, the silence included
+    @Volatile private var written = 0L                            // frames handed to the output, the silence included
     private var sent = 0L                                         // 16 kHz samples given to the model
     private var heard = 0L                                        // 16 kHz samples of the stream queued for playing
-    private var total = -1L                                       // length of a finite stream (a file), once known
+    private var total = -1L                                       // length of a finite stream (a file), once known, in 16 kHz samples
     private var modelMs = 0.0; private var modelSamples = 0L
     private var playStartNs = 0L
-    private val ts = AudioTimestamp(); private var anchorFrames = 0L; private var anchorNs = 0L; private var haveAnchor = false; private var anchorAtNs = 0L
+    private val ts = LongArray(2); private var anchorFrames = 0L; private var anchorNs = 0L; private var haveAnchor = false; private var anchorAtNs = 0L
+    @Volatile private var paused = false; private var pausedPos = 0.0
+    @Volatile private var volume = volume.coerceIn(0f, 1f); @Volatile private var ducked = false
     var drawn = 0; private set
     var late = 0; private set
     /** the number of the speech frame handed out last (-1: none yet) */
@@ -56,29 +67,61 @@ internal class SpeechSession(private val motion: LocalMotion, private val lips: 
     @Volatile var due = false; private set
 
     init {
-        val format = AudioFormat.Builder().setSampleRate(RATE).setEncoding(AudioFormat.ENCODING_PCM_FLOAT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build()
-        val minBytes = AudioTrack.getMinBufferSize(RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT)
-        track = AudioTrack.Builder()
-            .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-            .setAudioFormat(format).setTransferMode(AudioTrack.MODE_STREAM).setBufferSizeInBytes(max(minBytes, RATE * 4 / 5)).build()   // at least 0.2 s
-        track.setVolume(volume.coerceIn(0f, 1f))
-        lips.execute { motion.open() }
+        lips.execute { synchronized(motion) { motion.open() } }
+    }
+
+    /** The output's sample rate (the first piece's), 0 before the first piece. */
+    val sampleRate: Int get() = outRate
+
+    private fun put(o: PcmOut, p: FloatArray) {
+        var i = 0
+        // in small pieces: a blocking write returns only when all of it is in, and `written` (which the clock is held to) must keep up with the sound
+        while (i < p.size && active) { val w = o.write(p, i, min(512, p.size - i)); if (w <= 0) break; i += w; written += w }
+    }
+
+    private fun startOutput(rate: Int) {
+        val o = outFactory.create(rate); out = o; outRate = rate
+        lead = (delay * rate).roundToInt()
+        o.setVolume(volume)
+        focus?.let { f -> try { f.request { c -> onFocus(c) } } catch (e: Throwable) { } }
         writer = Thread({
             try {
-                val silence = FloatArray(lead); put(silence)
+                put(o, FloatArray(lead))
                 while (active) {
                     val p = queue.take()
-                    if (p === END) { allWritten = true; track.stop(); break }      // stop() lets the AudioTrack play out what it holds (a last, partly filled buffer is not played otherwise)
-                    put(p)
+                    if (p === END) { allWritten = true; o.stop(); break }      // stop() lets the track play out what it holds (a last, partly filled buffer is not played otherwise)
+                    put(o, p)
                 }
             } catch (e: InterruptedException) { /* stopped */ } catch (e: IllegalStateException) { /* the track was released under us */ }
         }, "stork-live-audio").apply { isDaemon = true }
     }
 
-    private fun put(p: FloatArray) {
-        var o = 0
-        // in small pieces: a blocking write returns only when all of it is in, and `written` (which the clock is held to) must keep up with the sound
-        while (o < p.size && active) { val w = track.write(p, o, min(512, p.size - o), AudioTrack.WRITE_BLOCKING); if (w <= 0) break; o += w; written += w }
+    private fun onFocus(c: FocusChange) {
+        if (!active) return
+        when (c) {
+            FocusChange.GAIN -> { ducked = false; out?.setVolume(volume); if (paused) resume() }
+            FocusChange.DUCK -> { ducked = true; out?.setVolume(volume * DUCKED) }
+            FocusChange.PAUSE -> pause()
+            FocusChange.LOSS -> onFocusLost()
+        }
+    }
+
+    /** Loudness, 0 to 1, at once. */
+    fun setVolume(v: Float) { volume = v.coerceIn(0f, 1f); out?.setVolume(if (ducked) volume * DUCKED else volume) }
+
+    /** Holds the sound and the lips where they are (another app took the focus for a moment). */
+    fun pause() {
+        val o = out ?: return
+        if (paused || !active) return
+        pausedPos = position(System.nanoTime()); paused = true; o.pause()
+    }
+
+    fun resume() {
+        val o = out ?: return
+        if (!paused || !active) return
+        val now = System.nanoTime()
+        haveAnchor = false; playStartNs = now - ((pausedPos + 0.06 * outRate) / outRate * 1e9).toLong()   // the estimate before the clock answers again continues from the pause
+        paused = false; o.play()
     }
 
     val isActive: Boolean get() = active
@@ -88,13 +131,20 @@ internal class SpeechSession(private val motion: LocalMotion, private val lips: 
 
     /** The next piece of the stream, mono, any sample rate. The lip model gets it now; it is heard `delay` later. */
     fun append(pcm: FloatArray, sampleRate: Int) {
+        require(sampleRate > 0) { "bad sample rate $sampleRate" }
         if (!active || pcm.isEmpty()) return
-        val p16: FloatArray
-        if (sampleRate == RATE) p16 = pcm.clone() else {
-            val r = resampler?.takeIf { it.inRate == sampleRate } ?: Resampler(sampleRate, RATE).also { resampler = it }
-            p16 = r.push(pcm); if (p16.isEmpty()) return
+        if (out == null) startOutput(sampleRate)
+        // the loudspeaker: at the output's rate, untouched when the piece has that rate
+        val play: FloatArray = if (sampleRate == outRate) pcm.clone() else {
+            val r = playResampler?.takeIf { it.inRate == sampleRate } ?: Resampler(sampleRate, outRate).also { playResampler = it }
+            r.push(pcm)
         }
-        synchronized(lock) {
+        // the lip model: 16 kHz
+        val p16: FloatArray = if (sampleRate == RATE) pcm.clone() else {
+            val r = resampler?.takeIf { it.inRate == sampleRate } ?: Resampler(sampleRate, RATE).also { resampler = it }
+            r.push(pcm)
+        }
+        if (p16.isNotEmpty()) synchronized(lock) {
             var o = 0
             while (o < p16.size) {
                 val n = min(1024, p16.size - o); var ss = 0.0
@@ -104,9 +154,9 @@ internal class SpeechSession(private val motion: LocalMotion, private val lips: 
             }
             heard += p16.size
         }
-        if (!started) { started = true; playStartNs = System.nanoTime(); track.play(); writer.start() }
-        queue.put(p16)
-        feed(p16)
+        if (!started) { started = true; playStartNs = System.nanoTime(); out!!.play(); writer!!.start() }
+        if (play.isNotEmpty()) queue.put(play)
+        if (p16.isNotEmpty()) feed(p16)
     }
 
     /** No more sound will come (a file). The model is fed the stretch of silence the web client's audio graph would add, so it can finish the last frames. */
@@ -122,7 +172,7 @@ internal class SpeechSession(private val motion: LocalMotion, private val lips: 
             var o = 0
             while (o < p16.size && active) {                      // in the pieces the web client's audio callback delivers, so frames appear as they are ready
                 val n = min(1024, p16.size - o); val t0 = System.nanoTime()
-                val out = motion.push(p16, o, n); o += n
+                val out = synchronized(motion) { motion.push(p16, o, n) }; o += n
                 val ms = (System.nanoTime() - t0) / 1e6
                 synchronized(lock) {
                     modelMs += ms; modelSamples += n
@@ -132,16 +182,23 @@ internal class SpeechSession(private val motion: LocalMotion, private val lips: 
         }
     }
 
+    /** Frames of the output (silence included) played at `nowNs`. */
+    private fun position(nowNs: Long): Double {
+        if (paused) return pausedPos
+        val o = out ?: return 0.0; val rate = outRate
+        if (!haveAnchor || (nowNs - anchorAtNs > 100_000_000L && !allWritten)) {      // ask the audio clock ten times a second, while sound is still being handed over
+            if (o.timestamp(ts)) { anchorFrames = ts[0]; anchorNs = ts[1]; haveAnchor = true; anchorAtNs = nowNs }
+        }
+        // until the audio clock answers (the first tenths of a second): played frames estimated from the start time, 60 ms allowed for the output path
+        val pos = if (haveAnchor) anchorFrames + (nowNs - anchorNs) * 1e-9 * rate else (nowNs - playStartNs) * 1e-9 * rate - 0.06 * rate
+        // the clock cannot be ahead of what was handed over (a live stream that stalls); after the end of a file it runs on from the last reading
+        return if (allWritten) pos else min(pos, written.toDouble())
+    }
+
     /** Seconds of the stream the listener has heard at `nowNs` (System.nanoTime); negative before sample 0. */
     fun heardSeconds(nowNs: Long): Double {
         if (!started) return Double.NEGATIVE_INFINITY
-        if (!haveAnchor || (nowNs - anchorAtNs > 100_000_000L && !allWritten)) {      // ask the audio clock ten times a second, while sound is still being handed over
-            try { if (track.getTimestamp(ts) && ts.framePosition > 0) { anchorFrames = ts.framePosition; anchorNs = ts.nanoTime; haveAnchor = true; anchorAtNs = nowNs } } catch (e: IllegalStateException) { }
-        }
-        // until the audio clock answers (the first tenths of a second): played frames estimated from the start time, 60 ms allowed for the output path
-        val pos = if (haveAnchor) anchorFrames + (nowNs - anchorNs) * 1e-9 * RATE else (nowNs - playStartNs) * 1e-9 * RATE - 0.06 * RATE
-        // the clock cannot be ahead of what was handed over (a live stream that stalls); after the end of a file it runs on from the last reading
-        return ((if (allWritten) pos else min(pos, written.toDouble())) - lead) / RATE
+        return (position(nowNs) - lead) / outRate
     }
 
     /**
@@ -184,8 +241,8 @@ internal class SpeechSession(private val motion: LocalMotion, private val lips: 
     fun stop() {
         if (!active) return
         active = false
-        writer.interrupt()
-        try { track.pause(); track.flush() } catch (e: IllegalStateException) { }
-        track.release()
+        writer?.interrupt()
+        out?.let { o -> o.pause(); o.flush(); o.release() }
+        try { focus?.abandon() } catch (e: Throwable) { }
     }
 }

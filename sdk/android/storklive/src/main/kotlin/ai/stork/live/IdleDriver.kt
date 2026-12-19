@@ -49,6 +49,19 @@ internal class IdleDriver(avatar: AvatarPack, idle: AvatarPack, mouthControls: I
     private val p = DoubleArray(7)
     var talk = 0.0; private set
 
+    /** What the conversation is doing (listening: steadier head, nods and lifted eyes now and then; thinking: a look aside). */
+    @Volatile var state: ConversationState = ConversationState.IDLE
+    /** The system's "Remove animations": the head holds still (breathing and blinks only), no gestures, no speaking head movement. */
+    @Volatile var reduceMotion = false
+    private var lastState = ConversationState.IDLE
+    private var listenK = 0.0                                  // 0..1, eased: how much the listening steadiness applies
+    // one gesture at a time while listening: 1 = nod, 2 = eyes lifted (a brow-raise stand-in: this rig has no brow controls)
+    private var gKind = 0; private var gStart = 0; internal val gesture: Int get() = gKind; private var gLen = 0; private var nextGesture = Int.MAX_VALUE
+    // a look aside while thinking
+    private var aStart = Int.MIN_VALUE / 2; private var aLen = 0; private var aDir = 1.0; private var nextAside = Int.MAX_VALUE
+    /** pose units of a nod (pitch) and of a look aside (yaw): scaled to this presenter's own talking movement, within fixed bounds */
+    internal val nodAmp: Double; internal val asideAmp: Double
+
     init {
         ke = eyeOpen.size
         if (rest.size < km || eyeClosed.size < ke || nHead <= 0 || head.size < nHead * 7) throw AvatarPackException("idle assets do not fit this avatar")
@@ -63,6 +76,41 @@ internal class IdleDriver(avatar: AvatarPack, idle: AvatarPack, mouthControls: I
         for (k in 0 until 7) headSd[k] = sqrt(headSd[k])
         // slow sway: per channel, three sines with periods of 6 to 23 seconds and random phases
         for (k in 0 until 7) for (j in 0 until 3) { val n = k * 3 + j; swayK[n] = k; swayW[n] = 2 * PI / (6 + random() * 17) / FPS; swayPh[n] = random() * 6.3 }
+        // pose[0..2] are an axis-angle rotation times 5 (AvatarRig): 0.1 is about 1.1 degrees
+        nodAmp = (1.5 * headSd[0]).coerceIn(0.08, 0.3); asideAmp = (2.5 * headSd[1]).coerceIn(0.25, 0.6)
+    }
+
+    /** Starts and ends the listening gestures and the looks aside. Called once per frame from [tick]. */
+    private fun gestures(i: Int) {
+        val st = state
+        if (st != lastState) {
+            lastState = st
+            nextGesture = if (st == ConversationState.LISTENING) i + 20 + floor(random() * 40).toInt() else Int.MAX_VALUE
+            nextAside = if (st == ConversationState.THINKING) i + 3 else Int.MAX_VALUE
+            // a look aside under way when thinking ends turns back within 10 frames; a gesture under way finishes (it is short)
+            if (st != ConversationState.THINKING && i - aStart < aLen) aLen = min(aLen, i - aStart + 10)
+        }
+        listenK += ((if (st == ConversationState.LISTENING) 1.0 else 0.0) - listenK) * 0.06
+        if (reduceMotion) { gKind = 0; nextGesture = Int.MAX_VALUE; nextAside = Int.MAX_VALUE; aStart = Int.MIN_VALUE / 2; return }
+        if (gKind != 0 && i - gStart >= gLen) gKind = 0
+        if (st == ConversationState.LISTENING && gKind == 0 && i >= nextGesture) {
+            gKind = if (random() < 0.65) 1 else 2; gStart = i; gLen = if (gKind == 1) 16 + floor(random() * 6).toInt() else 20 + floor(random() * 8).toInt()
+            nextGesture = i + 62 + floor(random() * 88).toInt()                       // 2.5 to 6 s apart
+        }
+        if (st == ConversationState.THINKING && i >= nextAside) {
+            aStart = i; aLen = 30 + floor(random() * 16).toInt(); aDir = if (random() < 0.5) -1.0 else 1.0
+            nextAside = i + 100 + floor(random() * 75).toInt()                         // again after 4 to 7 s if still thinking
+        }
+    }
+
+    /** 0..1..0 over a gesture of `len` frames that started at `start` (sin squared). */
+    private fun bump(i: Int, start: Int, len: Int): Double { val u = (i - start).toDouble() / len; return if (u < 0 || u >= 1) 0.0 else sin(PI * u).let { it * it } }
+
+    /** 0..1 for a look aside: eases in over 8 frames, holds, eases out over the last 10. */
+    private fun aside(i: Int): Double {
+        val d = i - aStart; if (d < 0 || d >= aLen) return 0.0
+        val e = min(1.0, min(d / 8.0, (aLen - d) / 10.0))
+        return e * e * (3 - 2 * e)
     }
 
     /** The resting mouth (this avatar's controls). */
@@ -83,27 +131,37 @@ internal class IdleDriver(avatar: AvatarPack, idle: AvatarPack, mouthControls: I
         // mouth: the speech frame due now if it has arrived, else ease back to rest
         if (mouth != null && mouth.size >= km) { lastMouth = retarget(mouth); blend = min(1.0, blend + 0.34) } else blend = max(0.0, blend - 0.2)
         for (j in 0 until km) bs[j] = (rest[j] + blend * (lastMouth[j].toDouble() - rest[j])).toFloat()
-        // eyes: a blink is four frames (closing, closed, opening, nearly open), every 2.5 to 5 seconds
-        val b = i - nextBlink; val w = if (b in 0..3) BLINK[b] else 0.0; if (b >= 4) nextBlink = i + 62 + floor(random() * 63).toInt()
+        gestures(i)
+        // eyes: a blink is four frames (closing, closed, opening, nearly open), every 2.5 to 5 seconds; a little wider while the eyes are lifted
+        val b = i - nextBlink; var w = if (b in 0..3) BLINK[b] else 0.0; if (b >= 4) nextBlink = i + 62 + floor(random() * 63).toInt()
+        if (gKind == 2 && w == 0.0) w = -0.12 * bump(i, gStart, gLen)
         for (k in 0 until ke) bs[km + k] = (eyeOpen[k] + w * (eyeClosed[k].toDouble() - eyeOpen[k])).toFloat()
         // head: a looping track of real head movement while talking; a slow sway or stillness while silent
         headI = if (headI + 1 < nHead) headI + 1 else min(50, nHead - 1)
         headPose(i, heard)
     }
 
-    private fun headPose(i: Int, heard: Boolean) {
-        val o = headI * 7; val mode = idle
-        if (mode == StorkLiveIdle.TRACK) { System.arraycopy(head, o, pose, 0, 7); return }
+    private fun headPose(i: Int, heard0: Boolean) {
+        val o = headI * 7; val calm = reduceMotion; val mode = if (calm) StorkLiveIdle.STILL else idle; val heard = heard0 && !calm
+        if (mode == StorkLiveIdle.TRACK) { System.arraycopy(head, o, pose, 0, 7); addGestures(i); return }
         val target = if (heard) 1.0 else 0.0
         talk += (target - talk) * (if (heard) 0.07 else 0.035)                 // about 0.6 s into talking, 1.2 s back to listening
         val t = talk * talk * (3 - 2 * talk)                                   // eased
         // breathing: about 15 breaths a minute, a fraction of a degree of pitch and a little rise
         val br = sin(2 * PI * 0.25 * i / FPS)
-        val still = mode == StorkLiveIdle.STILL; val amp = if (still) 0.0 else 0.18   // sway at 18% of the talking movement
+        // sway at 18% of the talking movement; listening (looking at the camera) a third of that
+        val still = mode == StorkLiveIdle.STILL; val amp = if (still) 0.0 else 0.18 * (1 - 0.65 * listenK)
         for (k in 0 until 7) p[k] = headMean[k]
         if (amp > 0) for (n in 0 until 21) p[swayK[n]] += amp * headSd[swayK[n]] * 0.8 * sin(swayW[n] * i + swayPh[n])
         p[0] += br * 0.012 * (if (still) 0.6 else 1.0); p[4] += br * 0.006 * (if (still) 0.6 else 1.0)
         for (k in 0 until 7) pose[k] = (p[k] + t * (head[o + k] - p[k])).toFloat()
+        addGestures(i)
+    }
+
+    private fun addGestures(i: Int) {
+        if (gKind == 1) pose[0] += (nodAmp * bump(i, gStart, gLen)).toFloat()
+        val a = aside(i)
+        if (a > 0) { pose[1] += (aDir * asideAmp * a).toFloat(); pose[0] -= (0.4 * nodAmp * a).toFloat() }
     }
 
     private val BLINK = doubleArrayOf(0.55, 1.0, 0.75, 0.25)

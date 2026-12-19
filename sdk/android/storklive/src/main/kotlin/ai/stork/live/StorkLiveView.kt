@@ -5,26 +5,44 @@
 //   face.load("a")                                   // "a" to "h" are free library faces; or "https://…/name", or a file path, without extension
 //   face.speak(pcm, 24000)                           // her lips follow the sound; the sound is played in step with them
 //
+// Or "lips only", when your app plays the sound (a WebRTC call):
+//   face.audioMode = AudioMode.HOST
+//   face.pushPlayedAudio(buffer, 16, 48000, 2)       // from any thread, e.g. AudioTrackSink.onData
+//
 // Blinks, head movement and the resting face are produced here (a port of `_tick` in src/stork-live.js), so the avatar is alive
 // before, between and after speech. The 16 mouth numbers per video frame come from the lip model running on the device.
 package ai.stork.live
 
+import android.app.Activity
+import android.app.ActivityManager
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
+import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.net.Uri
 import android.opengl.EGL14
 import android.opengl.GLES30
 import android.opengl.GLSurfaceView
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
+import android.provider.Settings
 import android.util.AttributeSet
 import android.util.Log
 import android.view.Choreographer
 import android.view.MotionEvent
+import java.nio.ByteBuffer
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.roundToInt
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.floor
@@ -55,16 +73,87 @@ public class StorkLiveView @JvmOverloads constructor(context: Context, attrs: At
     public var onError: ((Throwable) -> Unit)? = null
     /** Called on the main thread when a spoken file has ended, or after stop(). */
     public var onSpeechEnded: (() -> Unit)? = null
-    /** Loudness of the voice, 0 to 1 (applies from the next speak or appendAudio that starts a stream). */
-    @Volatile public var volume: Float = 1f
-    /** Seconds the sound is held back so the lips are ready; null = the lip model's own rule (0.215 s). */
-    @Volatile public var delay: Double? = null
+    /** Called on the main thread when [isSpeaking] changes (managed speech, or loud sound pushed in [AudioMode.HOST]). */
+    public var onSpeakingChanged: ((Boolean) -> Unit)? = null
+    /** Called on the main thread while an avatar downloads: bytes of its `.bin` so far, and the total (-1 when the server does not say). */
+    public var onLoadProgress: ((Long, Long) -> Unit)? = null
+    /** Loudness of the voice, 0 to 1. Applies at once (before 0.3.0: from the next stream). */
+    public var volume: Float
+        get() = voice.volume
+        set(v) { voice.volume = v }
+    /** Seconds the sound is held back so the lips are ready; null = the lip model's own rule (0.215 s). [AudioMode.MANAGED] only. */
+    public var delay: Double?
+        get() = voice.delay
+        set(v) { voice.delay = v }
 
     /**
-     * Draw each Gaussian in a quad that only covers the pixels it can colour (see AvatarRenderer). The picture is the same and the graphics chip
-     * has much less to do; off by default so that the shaders are exactly the web client's. Set it before load().
+     * Draw each Gaussian in a quad that only covers the pixels it can colour (see AvatarRenderer). The picture is the same (byte-identical
+     * on the phones measured) and the graphics chip has much less to do. On by default since 0.2.0; set it to false for exactly the web
+     * client's shaders. Set it before load().
      */
     @Volatile public var tightQuads: Boolean = true
+
+    /**
+     * Who plays the sound: [AudioMode.MANAGED] (default, `speak` / `appendAudio`, the view's own AudioTrack) or [AudioMode.HOST]
+     * (your app plays it and calls [pushPlayedAudio]; the view creates no AudioTrack and never asks for audio focus). Changing it stops
+     * whatever is being said.
+     */
+    public var audioMode: AudioMode
+        get() = voice.mode
+        set(v) { voice.mode = v }
+
+    /** [AudioMode.MANAGED]: how the voice is played. Default: USAGE_MEDIA, CONTENT_TYPE_SPEECH. USAGE_VOICE_COMMUNICATION is allowed. Applies from the next stream. */
+    @Volatile public var audioAttributes: AudioAttributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
+
+    /**
+     * [AudioMode.MANAGED]: ask for transient audio focus while speaking (default true). Another app's short sound ducks her voice, a
+     * transient loss pauses voice and lips together, a permanent loss stops her. Unplugging a headset stops her too.
+     */
+    public var requestAudioFocus: Boolean
+        get() = voice.useFocus
+        set(v) { voice.useFocus = v }
+
+    /** [AudioMode.MANAGED]: the output device to prefer (AudioTrack.setPreferredDevice), or null for the system's choice. Applies from the next stream. */
+    @Volatile public var preferredDevice: AudioDeviceInfo? = null
+
+    /** How far the mouth moves: 1 = as the lip model says (default). */
+    public var mouthGain: Double = 1.0
+        set(v) { field = v; motion?.gain = v }
+    /** Loudness (RMS, full scale 1) under which the mouth stays closed: the lip model's silence gate. Default 0.012, as the web client. */
+    public var mouthGateThreshold: Double = 0.012
+        set(v) { field = v; motion?.gateThreshold = v }
+
+    /**
+     * How far the lips trail the sound handed to the view, in milliseconds. [AudioMode.HOST]: the lip model's latency (about 265 ms):
+     * delay your playout by this much if you can (see the README). [AudioMode.MANAGED]: 0, the view holds its own sound back instead.
+     */
+    public val lipLatencyMs: Int get() = voice.lipLatencyMs
+
+    /** Whether loads, speech and statistics are reported to Stork (default true). Off: nothing is sent at all. */
+    @Volatile public var telemetryEnabled: Boolean = true
+    /** Where sessions are reported (must end with "/"). */
+    @Volatile public var telemetryEndpoint: String = Session.API
+
+    /** Taps on the mark ("Powered by stork.ai") and on the site-key band open a link in the browser. False: taps pass through to the view. */
+    @Volatile public var watermarkTapsEnabled: Boolean = true
+
+    /**
+     * Follow the phone's heat and battery saver (default true): at thermal status "severe" or in battery saver the view draws 12.5 pictures
+     * a second instead of 25, and its surface is limited to 720 px ("moderate") or 512 px ("severe"). See [onPerformanceChanged].
+     */
+    public var adaptivePerformance: Boolean = true
+        set(v) { field = v; updatePerformance() }
+    /** Called on the main thread when [performance] changes. When `suggestFallback` is true, consider showing a still picture instead. */
+    public var onPerformanceChanged: ((StorkLivePerformance) -> Unit)? = null
+    /** What the view currently does to keep the phone cool. */
+    @Volatile public var performance: StorkLivePerformance = StorkLivePerformance(25.0, 0, 0, false, false); private set
+
+    /** Respect the system setting "Remove animations" (default true): she then holds her head still (breathing and blinks only) and makes no gestures; the lips still move. */
+    public var respectReduceMotion: Boolean = true
+        set(v) { field = v; updateReduceMotion() }
+
+    /** Free the graphics memory and threads by itself when the view is detached from an Activity that is finishing (default true). */
+    @Volatile public var releaseWhenActivityFinishes: Boolean = true
 
     /**
      * How the head moves while she is silent: [StorkLiveIdle.NATURAL] (default, a slow small sway), [StorkLiveIdle.STILL] (only breathing
@@ -83,13 +172,24 @@ public class StorkLiveView @JvmOverloads constructor(context: Context, attrs: At
 
     private val main = Handler(Looper.getMainLooper())
     private val lips: ExecutorService = Executors.newSingleThreadExecutor { r -> Thread(r, "stork-live-lips").apply { isDaemon = true } }
+    private val voice: Voice = Voice(lips, { rate -> AndroidPcmOut(rate, audioAttributes, preferredDevice) }, AndroidFocus(context) { audioAttributes }, onEnded = { s -> sessionEnded(s) })
 
     // set by the loader, used on the drawing thread
     @Volatile private var pack: AvatarPack? = null
     @Volatile private var idlePack: AvatarPack? = null
     @Volatile private var motion: LocalMotion? = null
-    @Volatile private var speech: SpeechSession? = null
-    @Volatile private var loading = false
+    private val speech: SpeechSession? get() = voice.speech
+    private val loadToken = AtomicInteger(0)
+    @Volatile private var loadingToken = 0                         // the load in progress (0: none)
+    @Volatile private var destroyed = false
+    // from outside: setMouth, setSpeaking, setConversationState
+    @Volatile private var pendingMouth: FloatArray? = null
+    @Volatile private var state: ConversationState = ConversationState.IDLE
+    @Volatile private var speakingNow = false                       // the drawing thread's answer for isSpeaking
+    @Volatile private var calm = false                              // "Remove animations"
+    @Volatile private var stride = 1                                // draw every stride-th frame of the 25-a-second clock
+    private var mouthGivenUntil = 0L                                // drawing thread
+    private val hostMouth = FloatArray(LipModel.KM)                 // drawing thread
 
     // drawing thread only
     private var renderer: AvatarRenderer? = null
@@ -134,33 +234,63 @@ public class StorkLiveView @JvmOverloads constructor(context: Context, attrs: At
         preserveEGLContextOnPause = true
         setRenderer(this)
         renderMode = RENDERMODE_WHEN_DIRTY
+        // read by screen readers; the picture itself carries no other information
+        if (contentDescription == null) contentDescription = "AI avatar"
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
     }
 
-    /** Loads an avatar and starts drawing it. A bare name is a face from Stork's free library; anything with a slash is an address or a path of your own, without extension. */
-    public fun load(avatar: String) {
-        if (loading) return; loading = true
-        val cache = java.io.File(context.cacheDir, "stork-live")
+    /** True while a load() is downloading or reading an avatar. */
+    public val isLoading: Boolean get() = loadingToken != 0
+
+    /**
+     * Loads an avatar and starts drawing it. A bare name is a face from Stork's free library; `asset:///path` reads one from your APK's
+     * assets; anything else with a slash is an address or a path of your own, without extension. Downloads are kept in the app's files
+     * folder (see [StorkLiveAssets]). A second call while one is loading replaces it: only the last one is shown.
+     */
+    public fun load(avatar: String) { load(avatar, null, null) }
+
+    /** [load] with the expected SHA-256 of the avatar's `.bin` (hex; a mismatch is reported as [StorkLiveError.IntegrityMismatch]) and an optional version of your choosing. */
+    @JvmOverloads
+    public fun load(avatar: String, sha256: String?, version: String? = null) {
+        if (destroyed) return
+        val token = loadToken.incrementAndGet(); loadingToken = token
+        if (!glSupported()) { loadingToken = 0; main.post { onError?.invoke(StorkLiveError.Unsupported("this device has no OpenGL ES 3.0")) }; return }
+        var lastPct = -1L
         Thread({
-            try { load(AvatarPack.fetch(avatar, cache), Session.faceOf(avatar)) } catch (e: Throwable) { loading = false; main.post { onError?.invoke(e) } }
+            try {
+                val p = StorkLiveAssets.load(context, avatar, sha256, version) { got, total ->
+                    val pct = if (total > 0) got * 100 / total else got / 1_000_000
+                    if (pct != lastPct && token == loadToken.get()) { lastPct = pct; main.post { onLoadProgress?.invoke(got, total) } }
+                }
+                if (token == loadToken.get()) load(p, Session.faceOf(avatar), token)
+            } catch (e: Throwable) { if (token == loadToken.get()) { loadingToken = 0; main.post { onError?.invoke(e) } } }
         }, "stork-live-load").start()
     }
 
-    /** Starts drawing an avatar that is already in memory. */
-    public fun load(avatar: AvatarPack) { load(avatar, "own") }
+    /** Starts drawing an avatar that is already in memory. Replaces a load() still in progress. */
+    public fun load(avatar: AvatarPack) { if (!destroyed) { val t = loadToken.incrementAndGet(); loadingToken = t; load(avatar, "own", t) } }
 
-    private fun load(avatar: AvatarPack, face: String) {
+    private fun glSupported(): Boolean = try {
+        ((context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.deviceConfigurationInfo?.reqGlEsVersion ?: 0x30000) >= 0x30000
+    } catch (e: Throwable) { true }
+
+    private fun load(avatar: AvatarPack, face: String, token: Int) {
         try {
             val assets = context.assets
             val idleP = idlePack ?: assets.open("storklive/idle.json").use { j -> assets.open("storklive/idle.bin").use { b -> AvatarPack.fromStreams(j, b) } }
             if (motion == null) motion = assets.open("storklive/motion.json").use { j -> assets.open("storklive/motion.bin").use { b -> LocalMotion(AvatarPack.fromStreams(j, b), idleP.floats("rest")) } }
+                .also { it.gain = mouthGain; it.gateThreshold = mouthGateThreshold; voice.motion = it }
             idlePack = idleP
-            synchronized(loadLock) { pack = avatar; countFace = face; loadGen++ }   // together: the drawing thread reads them as one
+            synchronized(loadLock) {
+                if (token != loadToken.get()) return                                 // a newer load() came in meanwhile
+                pack = avatar; countFace = face; loadGen++                             // together: the drawing thread reads them as one
+            }
             // GLSurfaceView runs queued events as soon as its thread exists, which can be before it has a context (a cached avatar
             // loads faster than the surface appears). Building then crashed inside the first GL call. With no context yet there is
             // nothing to do here: onSurfaceCreated builds whatever `pack` holds. And when the surface came up in between and has
             // already built this very load, building again would announce it ready twice.
             queueEvent { if (EGL14.eglGetCurrentContext() != EGL14.EGL_NO_CONTEXT && builtGen != loadGen) build() }
-        } catch (e: Throwable) { main.post { onError?.invoke(e) } } finally { loading = false }
+        } catch (e: Throwable) { if (token == loadToken.get()) main.post { onError?.invoke(e) } } finally { if (loadingToken == token) loadingToken = 0 }
     }
 
     private val loadLock = Any()
@@ -173,7 +303,7 @@ public class StorkLiveView @JvmOverloads constructor(context: Context, attrs: At
             builtGen = gen
             renderer?.release(); renderer = null
             val r = AvatarRenderer(p, tightQuads = tightQuads)
-            idleDriver = idleDriver ?: IdleDriver(p, idlePack!!, r.rig.km).also { it.idle = idle }
+            idleDriver = idleDriver ?: IdleDriver(p, idlePack!!, r.rig.km).also { it.idle = idle; it.state = state; it.reduceMotion = calm }
             r.onGpuTime = { ms -> synchronized(statLock) { gpuT.add(ms); val c = pendingCpu.removeFirstOrNull(); if (c != null) both.add(c + ms) } }
             markLink = r.markLink; pictureSize = r.size
             // a new load is a new session, and its band (if any) is decided afresh; a rebuilt context keeps the band it had
@@ -185,31 +315,88 @@ public class StorkLiveView @JvmOverloads constructor(context: Context, attrs: At
             if (t0 == 0L) { t0 = System.nanoTime(); synchronized(statLock) { sStart = t0 } }
             main.post { if (face != null) count(face); onReady?.invoke(); startTicking() }
             requestRender()
-        } catch (e: Throwable) { renderer = null; main.post { onError?.invoke(e) } }
+        } catch (e: Throwable) { renderer = null; main.post { onError?.invoke(StorkLiveError.Render(e)) } }
     }
 
     // ---- speaking
 
-    /** Says a whole piece of speech (mono floats at any sample rate). Whatever she was saying is stopped first. */
+    /**
+     * Says a whole piece of speech (mono floats at any sample rate; played at that rate). Whatever she was saying is stopped first.
+     * [AudioMode.MANAGED] only (throws IllegalStateException in [AudioMode.HOST]).
+     */
     public fun speak(pcm: FloatArray, sampleRate: Int) {
-        stop()
-        val s = newSession() ?: throw IllegalStateException("the avatar is not loaded yet")
-        s.append(pcm, sampleRate); s.finish()
+        synchronized(statLock) { lipDrawn = 0; lipLate = 0; lipMsPerSecond = 0.0 }
+        voice.speak(pcm, sampleRate)
     }
 
-    /** Live sound, piece by piece as it arrives (mono floats at any sample rate). The first piece starts her speaking; each piece is heard `delay` seconds after you append it. */
+    /**
+     * Live sound, piece by piece as it arrives (mono floats at any sample rate). The first piece starts her speaking; each piece is heard
+     * `delay` seconds after you append it. [AudioMode.MANAGED] only.
+     */
     public fun appendAudio(pcm: FloatArray, sampleRate: Int) {
-        val s = speech?.takeIf { it.isActive } ?: newSession() ?: throw IllegalStateException("the avatar is not loaded yet")
-        s.append(pcm, sampleRate)
+        if (speech?.isActive != true) synchronized(statLock) { lipDrawn = 0; lipLate = 0; lipMsPerSecond = 0.0 }
+        voice.append(pcm, sampleRate)
     }
 
     /** Stops the voice; the mouth eases back to rest. */
-    public fun stop() {
-        val s = speech ?: return
-        speech = null; closeSession(s)
+    public fun stop() { voice.stop() }
+
+    /** She is speaking: managed speech is playing, or (in [AudioMode.HOST]) loud sound was pushed and is on her lips now. */
+    public val isSpeaking: Boolean get() = speech?.isActive == true || speakingNow
+
+    // ---- lips only (AudioMode.HOST)
+
+    /**
+     * [AudioMode.HOST]: sound your app has just handed to the loudspeaker. Any thread; the samples are copied out at once (the buffer may be
+     * reused as soon as this returns), with no allocation. Meant to be called straight from LiveKit's / WebRTC's
+     * `AudioTrackSink.onData(audioData, bitsPerSample, sampleRate, numberOfChannels, numberOfFrames, …)`.
+     * `bitsPerSample`: 16 (signed, little-endian), 32 (float, little-endian) or 8 (unsigned). Interleaved channels are mixed to mono.
+     * Read from the buffer's position; `frames` < 0 means everything up to its limit. The position is not changed.
+     * Ignored until an avatar has loaded.
+     */
+    @JvmOverloads
+    public fun pushPlayedAudio(data: ByteBuffer, bitsPerSample: Int, sampleRate: Int, channels: Int, frames: Int = -1) {
+        voice.push(data, bitsPerSample, sampleRate, channels, frames)
     }
 
-    public val isSpeaking: Boolean get() = speech?.isActive == true
+    /** [AudioMode.HOST]: as above, 16-bit samples (interleaved when `channels` > 1). */
+    @JvmOverloads
+    public fun pushPlayedAudio(data: ShortArray, sampleRate: Int, channels: Int, offset: Int = 0, length: Int = data.size - offset) {
+        voice.push(data, offset, length, sampleRate, channels)
+    }
+
+    /** [AudioMode.HOST]: as above, float samples -1..1 (interleaved when `channels` > 1). */
+    @JvmOverloads
+    public fun pushPlayedAudio(data: FloatArray, sampleRate: Int, channels: Int, offset: Int = 0, length: Int = data.size - offset) {
+        voice.push(data, offset, length, sampleRate, channels)
+    }
+
+    /** Barge-in: forget the sound pushed (or queued) and not yet on her lips; the mouth eases back to rest. Also stops managed speech. */
+    public fun flush() { voice.flush() }
+
+    // ---- driving it from outside
+
+    /**
+     * The mouth for the next video frame: 16 controls in the first presenter's space (what the lip model produces; they are translated for
+     * other faces), as `setMouth` in the Swift package. Call it once per frame, 25 times a second, while there is speech; when no call
+     * arrives for a frame, the mouth eases back to rest. Mouth controls given here count as speech for the head. Speech from
+     * speak / appendAudio / pushPlayedAudio takes precedence while it has a frame. Any thread.
+     */
+    public fun setMouth(controls: FloatArray) { pendingMouth = controls.copyOf() }
+
+    /**
+     * Tells the view whether she is speaking, for apps that know it better than the sound does (an agent's turn events): true moves the head
+     * like a speaker's even across pauses ([ConversationState.SPEAKING]); false returns to [ConversationState.IDLE] if she was speaking.
+     */
+    public fun setSpeaking(speaking: Boolean) {
+        if (speaking) setConversationState(ConversationState.SPEAKING) else if (state == ConversationState.SPEAKING) setConversationState(ConversationState.IDLE)
+    }
+
+    /** What the conversation is doing: see [ConversationState]. Any thread. */
+    public fun setConversationState(state: ConversationState) { this.state = state; idleDriver?.state = state }
+
+    /** The state last given to [setConversationState] / [setSpeaking]. */
+    public val conversationState: ConversationState get() = state
 
     /**
      * For checking lip sync from outside: the number of the speech frame in the picture drawn last (-1 when the mouth was not driven by speech),
@@ -217,15 +404,9 @@ public class StorkLiveView @JvmOverloads constructor(context: Context, attrs: At
      */
     public fun drawnControls(): Pair<Int, FloatArray> = synchronized(statLock) { drawnLipFrame to drawnBs.clone() }
 
-    private fun newSession(): SpeechSession? {
-        val m = motion ?: return null
-        synchronized(statLock) { lipDrawn = 0; lipLate = 0; lipMsPerSecond = 0.0 }
-        return SpeechSession(m, lips, volume, delay).also { speech = it }
-    }
-
-    private fun closeSession(s: SpeechSession) {
+    private fun sessionEnded(s: SpeechSession) {   // the session is already stopped
         synchronized(statLock) { lipDrawn = s.drawn; lipLate = s.late; lipMsPerSecond = s.modelMsPerSecond }
-        s.stop(); main.post { onSpeechEnded?.invoke() }
+        main.post { onSpeechEnded?.invoke() }
     }
 
     // ---- counted sessions: tell Stork this avatar was loaded, then how long it speaks. Never waited for; a failure changes nothing here.
@@ -235,7 +416,7 @@ public class StorkLiveView @JvmOverloads constructor(context: Context, attrs: At
             flushUsage()                                             // an avatar loaded earlier into this view: its last word
             val log: (String) -> Unit = { m -> if (debuggable || Log.isLoggable(LOG_TAG, Log.DEBUG)) Log.d(LOG_TAG, m) }
             val base = spokenFrames.get()
-            val s = Session(siteKey, face, context.packageName, debuggable, log = log) { why ->
+            val s = Session(siteKey, face, context.packageName, debuggable, api = telemetryEndpoint, log = log, enabled = telemetryEnabled) { why ->
                 // the band across the top: "free key" in a release build without one, or a key that belongs to another site; a tap leads to the key
                 val text = Session.noticeText(why); notice = text; log("band: $text")
                 queueEvent { renderer?.setNotice(text) }
@@ -267,33 +448,121 @@ public class StorkLiveView @JvmOverloads constructor(context: Context, attrs: At
     }
 
     // ---- the 25-a-second clock
+    // The Choreographer is asked to call back only when the next picture is due (not at every vsync: 25 wake-ups a second rather than
+    // 60 to 120), and a picture is requested only when the clock has moved on by `stride` frames.
 
-    private fun startTicking() { if (!ticking && isAttachedToWindow) { ticking = true; Choreographer.getInstance().postFrameCallback(this) } }
+    private fun startTicking() { if (!ticking && isAttachedToWindow && !destroyed) { ticking = true; Choreographer.getInstance().postFrameCallback(this) } }
     private fun stopTicking() { if (ticking) { ticking = false; Choreographer.getInstance().removeFrameCallback(this) } }
 
     override fun doFrame(frameTimeNanos: Long) {
         if (!ticking) return
-        val start = t0
-        if (start != 0L) { val i = floor((System.nanoTime() - start) / 1e9 * IdleDriver.FPS).toInt(); if (i != requested) { requested = i; requestRender() } }
-        Choreographer.getInstance().postFrameCallback(this)
+        val start = t0; val now = System.nanoTime(); val st = stride
+        var delayMs = 0L
+        if (start != 0L) {
+            val i = floor((now - start) / 1e9 * IdleDriver.FPS).toInt(); val key = Math.floorDiv(i, st)
+            if (key != requested) { requested = key; requestRender() }
+            val due = start + ((key + 1L) * st * 1e9 / IdleDriver.FPS).toLong()
+            delayMs = ((due - now) / 1_000_000L - 4).coerceIn(0L, 80L)               // the vsync after this is at most one refresh late
+        }
+        Choreographer.getInstance().postFrameCallbackDelayed(this, delayMs)
     }
 
-    override fun onAttachedToWindow() { super.onAttachedToWindow(); if (pack != null) startTicking(); scheduleUsage() }
-    override fun onDetachedFromWindow() { stopTicking(); stop(); flushUsage(); super.onDetachedFromWindow() }
-    override fun onResume() { super.onResume(); if (pack != null) startTicking(); scheduleUsage() }
-    override fun onPause() { stopTicking(); stop(); flushUsage(); super.onPause() }
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow(); if (pack != null) startTicking(); scheduleUsage()
+        registerSystemListeners(); updateReduceMotion(); updatePerformance()
+    }
+    override fun onDetachedFromWindow() {
+        stopTicking(); stop(); flushUsage(); unregisterSystemListeners()
+        if (releaseWhenActivityFinishes && activity()?.let { it.isFinishing || it.isDestroyed } == true) destroy()
+        super.onDetachedFromWindow()
+    }
+    override fun onResume() { super.onResume(); voice.host?.suspended = false; if (pack != null) startTicking(); scheduleUsage(); updateReduceMotion() }
+    override fun onPause() { stopTicking(); stop(); voice.host?.suspended = true; flushUsage(); super.onPause() }
     // the app going to the background, also when the activity does not pass on onPause()
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
         if (visibility == VISIBLE) { if (isAttachedToWindow) scheduleUsage() } else flushUsage()
     }
 
-    /** Frees everything. The view cannot be used afterwards. */
+    /** Frees everything. The view cannot be used afterwards. Called by itself when the Activity finishes (see [releaseWhenActivityFinishes]) or with [bindLifecycle]. */
     public fun destroy() {
-        stopTicking(); stop(); flushUsage(); session = null; lips.shutdownNow()
+        if (destroyed) return
+        destroyed = true; loadToken.incrementAndGet(); loadingToken = 0
+        stopTicking(); voice.release(); flushUsage(); session = null; lips.shutdownNow(); unregisterSystemListeners()
         try { counter.shutdown() } catch (e: Throwable) { }          // not shutdownNow: the last report is still sent
         queueEvent { renderer?.release(); renderer = null }
     }
+
+    /** True after [destroy]. */
+    public val isDestroyed: Boolean get() = destroyed
+
+    private fun activity(): Activity? { var c: Context? = context; while (c is ContextWrapper) { if (c is Activity) return c; c = c.baseContext }; return null }
+
+    // ---- the system: headset unplugged, battery saver, heat, "Remove animations"
+
+    private var listening = false
+    private var thermalListener: Any? = null
+    private val receiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, intent: Intent) {
+            when (intent.action) {
+                AudioManager.ACTION_AUDIO_BECOMING_NOISY -> if (audioMode == AudioMode.MANAGED) stop()     // the headset was unplugged: do not carry on through the loudspeaker
+                PowerManager.ACTION_POWER_SAVE_MODE_CHANGED -> updatePerformance()
+            }
+        }
+    }
+
+    private fun registerSystemListeners() {
+        if (listening || destroyed) return
+        listening = true
+        try {
+            val f = IntentFilter().apply { addAction(AudioManager.ACTION_AUDIO_BECOMING_NOISY); addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED) }
+            if (Build.VERSION.SDK_INT >= 33) context.registerReceiver(receiver, f, Context.RECEIVER_NOT_EXPORTED) else context.registerReceiver(receiver, f)
+        } catch (e: Throwable) { }
+        if (Build.VERSION.SDK_INT >= 29) try {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+            val l = PowerManager.OnThermalStatusChangedListener { updatePerformance() }
+            pm.addThermalStatusListener(context.mainExecutor, l); thermalListener = l
+        } catch (e: Throwable) { }
+    }
+
+    private fun unregisterSystemListeners() {
+        if (!listening) return
+        listening = false
+        try { context.unregisterReceiver(receiver) } catch (e: Throwable) { }
+        if (Build.VERSION.SDK_INT >= 29) try {
+            val l = thermalListener as? PowerManager.OnThermalStatusChangedListener
+            if (l != null) (context.getSystemService(Context.POWER_SERVICE) as PowerManager).removeThermalStatusListener(l)
+        } catch (e: Throwable) { }
+        thermalListener = null
+    }
+
+    private fun updateReduceMotion() {
+        val off = try { Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f } catch (e: Throwable) { false }
+        calm = respectReduceMotion && off; idleDriver?.reduceMotion = calm
+    }
+
+    private fun updatePerformance() {
+        if (Looper.myLooper() != Looper.getMainLooper()) { main.post { updatePerformance() }; return }
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val thermal = if (Build.VERSION.SDK_INT >= 29) try { pm?.currentThermalStatus ?: 0 } catch (e: Throwable) { 0 } else 0
+        val saver = try { pm?.isPowerSaveMode == true } catch (e: Throwable) { false }
+        val adapt = adaptivePerformance
+        val st = if (adapt && (thermal >= PowerManager.THERMAL_STATUS_SEVERE || saver)) 2 else 1
+        val cap = if (!adapt) 0 else if (thermal >= PowerManager.THERMAL_STATUS_SEVERE) 512 else if (thermal >= PowerManager.THERMAL_STATUS_MODERATE) 720 else 0
+        stride = st; if (cap != surfaceCap) applySurfaceCap(cap)
+        val p = StorkLivePerformance(IdleDriver.FPS / st, cap, thermal, saver, thermal >= PowerManager.THERMAL_STATUS_CRITICAL)
+        if (p != performance) { performance = p; onPerformanceChanged?.invoke(p) }
+    }
+
+    private var surfaceCap = 0
+    private fun applySurfaceCap(cap: Int) {
+        surfaceCap = cap
+        val w = width; val h = height
+        if (cap > 0 && w > 0 && h > 0 && maxOf(w, h) > cap) { val k = cap.toDouble() / maxOf(w, h); holder.setFixedSize((w * k).roundToInt().coerceAtLeast(1), (h * k).roundToInt().coerceAtLeast(1)) }
+        else holder.setSizeFromLayout()
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) { super.onSizeChanged(w, h, oldw, oldh); if (surfaceCap > 0) applySurfaceCap(surfaceCap) }
 
     // ---- drawing thread
 
@@ -311,25 +580,35 @@ public class StorkLiveView @JvmOverloads constructor(context: Context, attrs: At
         if (r == null || id == null) return
         val now = System.nanoTime(); val i = floor((now - t0) / 1e9 * IdleDriver.FPS).toInt()
         if (i != shown) {
-            val skipped = if (shown >= 0) i - shown - 1 else 0; shown = i
-            // mouth: the speech frame due now if it has arrived, else ease back to rest
-            val sp = speech; var mouth: FloatArray? = null; var heard = false
+            val skipped = if (shown >= 0) i - shown - 1 else 0; val prev = shown; shown = i
+            // mouth: the speech frame due now if it has arrived (managed speech, or sound pushed by the app), else whatever setMouth gave, else ease back to rest
+            val sp = speech; val host = voice.host; var mouth: FloatArray? = null; var heard = false; var spoke = false; var drivenFrame = -1
             if (sp != null) {
-                mouth = sp.mouth(now); heard = sp.soundHeard(now)
-                // counted as the web client counts: every video frame of the 25 a second during which she is speaking (frames this phone had to skip included)
-                if (sp.due) { spokenFrames.addAndGet(if (wasSpeaking) (1 + skipped).coerceIn(1, 25).toLong() else 1L); wasSpeaking = true } else wasSpeaking = false
+                mouth = sp.mouth(now); heard = sp.soundHeard(now); spoke = sp.due; if (mouth != null) drivenFrame = sp.lastFrame
                 synchronized(statLock) { lipDrawn = sp.drawn; lipLate = sp.late; lipMsPerSecond = sp.modelMsPerSecond }
-                if (sp.ended(now) && speech === sp) { speech = null; closeSession(sp) }
+                if (sp.ended(now)) voice.end(sp)
+            } else if (host != null && audioMode == AudioMode.HOST) {
+                mouth = host.mouth(now, hostMouth); heard = host.soundHeard(now); spoke = heard; if (mouth != null) drivenFrame = host.lastFrame
+                synchronized(statLock) { lipDrawn = host.drawn; lipLate = host.late; lipMsPerSecond = host.modelMsPerSecond }
             }
-            if (sp == null) wasSpeaking = false
+            val given = pendingMouth; pendingMouth = null
+            if (mouth == null && given != null) { mouth = given; mouthGivenUntil = now + (SpeechSession.SPEECH_HOLD * 1e9).toLong() }
+            if (now < mouthGivenUntil) { heard = true; spoke = true }
+            // counted as the web client counts: every video frame of the 25 a second during which she is speaking (frames this phone had to skip included)
+            if (spoke) { spokenFrames.addAndGet(if (wasSpeaking) (1 + skipped).coerceIn(1, 25).toLong() else 1L); wasSpeaking = true } else wasSpeaking = false
+            val speakingAnswer = heard
+            if (speakingAnswer != speakingNow) { speakingNow = speakingAnswer; main.post { onSpeakingChanged?.invoke(speakingAnswer) } }
+            if (state == ConversationState.SPEAKING) heard = true
+            // drawing fewer pictures to keep cool: the frames in between are still stepped through, so blinks and head movement keep their timing
+            if (stride > 1 && prev >= 0 && skipped in 1..stride) for (k in prev + 1 until i) id.tick(k, mouth, heard)
             id.tick(i, mouth, heard)
-            val ms = try { r.frame(id.bs, id.pose) } catch (e: Throwable) { renderer = null; main.post { onError?.invoke(e) }; return }
+            val ms = try { r.frame(id.bs, id.pose) } catch (e: Throwable) { renderer = null; main.post { onError?.invoke(StorkLiveError.Render(e)) }; return }
             val done = System.nanoTime()
             synchronized(statLock) {
                 if (sDrawn == 0) sFirst = now
                 sDrawn++; sSkipped += skipped; sLast = now; cpu.add((done - now) / 1e6)
                 if (r.gpuTiming == "timer-query") { pendingCpu.addLast((done - now) / 1e6); while (pendingCpu.size > 8) pendingCpu.removeFirst() }
-                lag0 = r.lag.clone(); drawnLipFrame = if (mouth != null && sp != null) sp.lastFrame else -1; drawnBs = id.bs.clone()
+                lag0 = r.lag.clone(); drawnLipFrame = drivenFrame; drawnBs = id.bs.clone()
             }
             if (ms.isNaN()) return
         }
@@ -358,6 +637,7 @@ public class StorkLiveView @JvmOverloads constructor(context: Context, attrs: At
     // ---- the mark of a free avatar is a link, as on the web; so is the band, which leads to the free key
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!watermarkTapsEnabled) return super.onTouchEvent(event)
         val link = markLink; val band = notice != null
         if (link == null && !band) return super.onTouchEvent(event)
         val side = min(width, height); if (side <= 0) return super.onTouchEvent(event)
