@@ -33,7 +33,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
 }
 
-// Not part of .github/workflows/publish-android.yml (which publishes :storklive only). Local: ./gradlew :storklive-compose:publishToMavenLocal
+// Published by .github/workflows/publish-android.yml with :storklive (same version). Local: ./gradlew :storklive-compose:publishToMavenLocal
 mavenPublishing {
     coordinates("ai.stork", "storklive-compose", "0.3.0")
     configure(AndroidSingleVariantLibrary(javadocJar = JavadocJar.Empty(), sourcesJar = SourcesJar.Sources(), variant = "release"))

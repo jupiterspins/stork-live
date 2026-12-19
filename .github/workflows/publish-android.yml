@@ -1,4 +1,5 @@
-# Publishes the Android library (sdk/android/storklive) to Maven Central as ai.stork:storklive,
+# Publishes the Android libraries (sdk/android/storklive and sdk/android/storklive-compose) to Maven Central as
+# ai.stork:storklive and ai.stork:storklive-compose,
 # through the Central Portal (central.sonatype.com), and releases it without a click in the portal.
 # A release on Maven Central cannot be changed or withdrawn: a version number can be used once.
 #
@@ -10,13 +11,21 @@
 #   SIGNING_KEY_PASSWORD     the key's passphrase
 #
 # To release: set the version in sdk/android/storklive/build.gradle.kts (`coordinates("ai.stork", "storklive", "<version>")`),
-# commit, then run this workflow from the Actions tab or push a tag named android-v<version>.
+# and the same version in sdk/android/storklive-compose/build.gradle.kts, commit, then push a tag named android-v<version>
+# (publishes both). From the Actions tab, `modules` picks what to publish, e.g. only storklive-compose when storklive
+# of that version is already out.
 name: Publish storklive (Android) to Maven Central
 
 on:
   push:
     tags: ["android-v*"]
   workflow_dispatch:
+    inputs:
+      modules:
+        description: "Modules to publish: both, storklive or storklive-compose"
+        type: choice
+        options: [both, storklive, storklive-compose]
+        default: both
 
 permissions:
   contents: read
@@ -44,9 +53,10 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/android-v')
         run: |
           version="$(sed -n 's/.*coordinates("ai.stork", "storklive", "\([^"]*\)").*/\1/p' storklive/build.gradle.kts)"
+          compose="$(sed -n 's/.*coordinates("ai.stork", "storklive-compose", "\([^"]*\)").*/\1/p' storklive-compose/build.gradle.kts)"
           tag="${GITHUB_REF_NAME#android-v}"
-          echo "build file: $version, tag: $tag"
-          [ -n "$version" ] && [ "$version" = "$tag" ]
+          echo "storklive: $version, storklive-compose: $compose, tag: $tag"
+          [ -n "$version" ] && [ "$version" = "$tag" ] && [ "$compose" = "$tag" ]
 
       - name: The four secrets must be set
         env:
@@ -71,4 +81,11 @@ jobs:
           ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
           ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.SIGNING_KEY }}
           ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.SIGNING_KEY_PASSWORD }}
-        run: ./gradlew :storklive:publishAndReleaseToMavenCentral --no-configuration-cache
+          MODULES: ${{ github.event.inputs.modules || 'both' }}
+        run: |
+          case "$MODULES" in
+            storklive) tasks=":storklive:publishAndReleaseToMavenCentral" ;;
+            storklive-compose) tasks=":storklive-compose:publishAndReleaseToMavenCentral" ;;
+            *) tasks=":storklive:publishAndReleaseToMavenCentral :storklive-compose:publishAndReleaseToMavenCentral" ;;
+          esac
+          ./gradlew $tasks --no-configuration-cache
