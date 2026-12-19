@@ -68,7 +68,7 @@ export class StorkLive {
     this.bs = new Float32Array(KM + this.KE); this.mouth = new Float32Array(KM); this.tmp = new Float32Array(KM)
     this.frames = new Map(); this.speaking = null; this.blend = 0; this.lastMouth = this.rest.slice()
     this.t0 = performance.now(); this.shown = -1; this.nextBlink = 40; this.headI = Math.floor(Math.random() * (this.nHead - 600)); this.stats = { drawn: 0, late: 0 }
-    this.fps = Math.max(25, Math.min(120, opts.fps || 60)); this.smoothW = Math.max(0, Math.min(1, opts.smooth === undefined ? 0.8 : opts.smooth)) / 4; this.slow = 0; this.missed = 0
+    this.fps = Math.max(25, Math.min(120, opts.fps || 60)); this.smoothW = Math.max(0, Math.min(1, opts.smooth === undefined ? 0.8 : opts.smooth)) / 4; this.slow = 0; this.missed = 0; this.lastMiss = 0; this.graceUntil = performance.now() + 3000; this.stepDrawn = false
     this.mix = new Float32Array(KM); this.poseA = new Float32Array(7); this.poseB = new Float32Array(7); this.poseNow = new Float32Array(7)
     { const p = this._headPose(0); this.poseA.set(p); this.poseB.set(p) }
     this._tick = this._tick.bind(this); this.alive = true; requestAnimationFrame(this._tick)
@@ -167,28 +167,32 @@ export class StorkLive {
     if (!this.alive) return
     requestAnimationFrame(this._tick)
     now = now || performance.now()
-    // draw at most `fps` times a second (default 60); the motion is worked out per 40 ms and blended in between, so every frame
-    // drawn shows a new in-between pose. If drawing a frame costs this device too much, fall back to 30.
-    // A device that starts missing 40 ms steps draws 30 a second, and one that keeps missing them one frame per step (lips still smoothed).
-    const x0 = (now - this.t0) / 1000 * FPS, i0 = Math.floor(x0)
-    if (this.missed >= 6) { if (i0 === this.shown) return }
-    else { const gap = 1000 / (this.costly || this.missed >= 2 ? 30 : this.fps); if (this.lastDraw !== undefined && now - this.lastDraw < gap - 2) return }
-    const dt = this.lastDraw === undefined ? 40 : Math.min(100, now - this.lastDraw); this.lastDraw = now
     const x = (now - this.t0) / 1000 * FPS, i = Math.floor(x), fr = x - i
     const sp = this.speaking
     if (i !== this.shown) {
-      if (this.shown >= 0 && i - this.shown >= 2 && i - this.shown <= 5) this.missed++   // a longer gap is a hidden tab or a pause, not slowness
-      // once per 40 ms: counting, blinks, head pose (these were always per video frame, and the counts stay per 25 fps frame)
+      // once per 40 ms, on every browser frame whether or not it is drawn: counting, blinks, head pose (the counts stay per 25 fps frame)
+      // A device that misses 40 ms steps draws 30 a second, and one that keeps missing them one frame per step (lips still smoothed).
+      // Only gaps of 2 to 5 steps count (a longer one is a hidden tab or a pause); none in the first 3 s after mount or after a pause;
+      // one is forgiven every 10 s without a miss, so a device that was busy for a moment climbs back.
+      const gapSteps = this.shown >= 0 ? i - this.shown : 1
+      if (gapSteps > 5) this.graceUntil = now + 3000
+      else if (gapSteps >= 2 && now >= this.graceUntil) { this.missed++; this.lastMiss = now }
+      if (this.missed > 0 && now - this.lastMiss > 10000) { this.missed--; this.lastMiss = now }
       this.shown = i
       if (sp && sp.tPlay !== Infinity) { const f = Math.floor((sp.ctx.currentTime - sp.tPlay) * FPS) + 1; if (f >= 0) { this.spoken++; if (this.frames.get(f)) this.stats.drawn++; else if (sp.sent) this.stats.late++; for (const k of this.frames.keys()) { if (k < f - 2) this.frames.delete(k); else break } } }
       if (i - this.nextBlink >= 4) this.nextBlink = i + 62 + Math.floor(Math.random() * 63)
       this.headI = this.headI + 1 < this.nHead ? this.headI + 1 : 50
       const p = this._headPose(i); this.poseA.set(this.poseB); this.poseB.set(p)
+      if (this.missed >= 6) this.stepDrawn = false
     }
+    // draw at most `fps` times a second (default 60), 30 once steps are being missed, or once per step if they keep being missed
+    if (this.missed >= 6) { if (this.stepDrawn) return; this.stepDrawn = true }
+    else { const gap = 1000 / (this.costly || this.missed >= 2 ? 30 : this.fps); if (this.lastDraw !== undefined && now - this.lastDraw < gap - 2) return }
+    const dt = this.lastDraw === undefined ? 40 : Math.min(100, now - this.lastDraw); this.lastDraw = now
     // mouth: the smoothed speech frames either side of this moment, blended by where it falls between them; else ease to rest
     let m = null
     if (sp && sp.tPlay !== Infinity) {
-      const t = (this._audioNow(sp, now) - sp.tPlay) * FPS + 0.5, f = Math.floor(t), u = t - f   // frame f is centred on its 40 ms
+      const t = (this._audioNow(sp, now) - sp.tPlay) * FPS, f = Math.floor(t), u = t - f   // same average timing as one frame held per step
       if (f >= 0) {
         const a = this._mouthAt(f), b = this._mouthAt(f + 1)
         if (a && b) { const o = this.mix; for (let j = 0; j < KM; j++) o[j] = a[j] + u * (b[j] - a[j]); m = o } else m = a || b
