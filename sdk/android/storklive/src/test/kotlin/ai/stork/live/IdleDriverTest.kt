@@ -49,4 +49,34 @@ class IdleDriverTest {
         val trackMax = (1 until 500).maxOf { i -> (0 until 3).maxOf { k -> abs(deg(tr[i][k]) - deg(tr[i - 1][k])) } }
         for (i in 90 until 400) assertTrue("jump at frame $i", (0 until 3).maxOf { k -> abs(deg(p[i][k]) - deg(p[i - 1][k])) } <= trackMax + 0.5)
     }
+
+    @Test fun listeningNodsNowAndThenThinkingLooksAside() {
+        val d = IdleDriver(idle, idle, 16, rnd()).also { it.idle = StorkLiveIdle.STILL }
+        val base = IdleDriver(idle, idle, 16, rnd()).also { it.idle = StorkLiveIdle.STILL }
+        d.state = ConversationState.LISTENING
+        var gestureFrames = 0; var starts = 0; var was = false; var maxPitch = 0.0
+        for (i in 0 until 25 * 60) {                                        // a minute of listening
+            d.tick(i, null); base.tick(i, null)
+            val dp = abs(d.pose[0] - base.pose[0]).toDouble()
+            val on = d.gesture != 0
+            if (on) gestureFrames++; if (on && !was) starts++; was = on; maxPitch = max(maxPitch, dp)
+        }
+        assertTrue("gestures in a minute: $starts", starts in 10..26)        // one every 2.5 to 6 s
+        assertTrue("small: ${maxPitch}", maxPitch <= d.nodAmp + 1e-6)
+        // thinking: a look aside (yaw) soon after, then back
+        val t = IdleDriver(idle, idle, 16, rnd()).also { it.idle = StorkLiveIdle.STILL }
+        val ref = IdleDriver(idle, idle, 16, rnd()).also { it.idle = StorkLiveIdle.STILL }
+        for (i in 0 until 10) { t.tick(i, null); ref.tick(i, null) }
+        t.state = ConversationState.THINKING
+        var maxYaw = 0.0
+        for (i in 10 until 40) { t.tick(i, null); ref.tick(i, null); maxYaw = max(maxYaw, abs(t.pose[1] - ref.pose[1]).toDouble()) }
+        assertTrue("looked aside by $maxYaw", maxYaw > 0.9 * t.asideAmp)
+        t.state = ConversationState.IDLE
+        for (i in 40 until 60) { t.tick(i, null); ref.tick(i, null) }
+        assertEquals(ref.pose[1], t.pose[1], 1e-6f)
+        // "Remove animations": nothing but breathing
+        val calm = IdleDriver(idle, idle, 16, rnd()).also { it.idle = StorkLiveIdle.NATURAL; it.reduceMotion = true; it.state = ConversationState.LISTENING }
+        val still = IdleDriver(idle, idle, 16, rnd()).also { it.idle = StorkLiveIdle.STILL }
+        for (i in 0 until 500) { calm.tick(i, null, heard = i > 100); still.tick(i, null); assertArrayEquals(still.pose, calm.pose, 1e-6f) }
+    }
 }

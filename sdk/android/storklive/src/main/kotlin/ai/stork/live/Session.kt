@@ -16,11 +16,15 @@ import java.net.URL
 internal class Session(
     siteKey: String?, private val face: String, private val app: String, private val debug: Boolean,
     private val api: String = API, private val log: (String) -> Unit = {},
+    /** false: nothing is sent at all (StorkLiveView.telemetryEnabled). The band for a release build without a key is decided here, with no call. */
+    private val enabled: Boolean = true,
+    /** the HTTP POST (url, body) -> answer; replaced in tests */
+    private val http: (String, String) -> String = ::httpPost,
     /** Called with "key" or "site" when the avatar should show the band; from the constructor or from the thread that calls [start]. Never in a debuggable app. */
     private val onNotice: (String) -> Unit,
 ) {
     companion object {
-        const val VERSION = "0.2.2"
+        const val VERSION = "0.3.0"
         const val API = "https://www.stork.ai/live/v1/"
         /** Where a tap on the band leads. */
         const val KEY_LINK = "https://www.stork.ai/dashboard/live?ref=live-key"
@@ -64,6 +68,7 @@ internal class Session(
 
     /** Tells Stork the avatar was loaded. Blocks for up to the timeout: call it off the main thread. Never throws. */
     fun start() {
+        if (!enabled) { log("session: telemetry is off, nothing sent"); return }
         try {
             val reply = post("session", sessionBody(siteKey, face, app, debug))
             log("session: $reply")
@@ -76,6 +81,7 @@ internal class Session(
 
     /** The avatar has spoken `ms` in total. Sent only when there is a session and the total grew. Blocks: call it off the main thread. Never throws. */
     fun report(ms: Long) {
+        if (!enabled) return
         try {
             val s = id ?: return
             if (ms <= sent) return
@@ -85,18 +91,20 @@ internal class Session(
         } catch (e: Throwable) { log("usage: failed, ignored ($e)") }
     }
 
-    private fun post(path: String, body: String): String {
-        val c = URL(api + path).openConnection() as HttpURLConnection
-        try {
-            val bytes = body.toByteArray(Charsets.UTF_8)
-            c.requestMethod = "POST"; c.connectTimeout = TIMEOUT_MS; c.readTimeout = TIMEOUT_MS; c.useCaches = false; c.doOutput = true; c.instanceFollowRedirects = false
-            c.setRequestProperty("Content-Type", "text/plain")
-            // the platform's default User-Agent names the phone's model and system build; this says only what the body already says
-            c.setRequestProperty("User-Agent", "stork-live-android/$VERSION")
-            c.setFixedLengthStreamingMode(bytes.size)
-            c.outputStream.use { it.write(bytes) }
-            val stream = if (c.responseCode >= 400) c.errorStream else c.inputStream
-            return stream?.use { it.readBytes().toString(Charsets.UTF_8) } ?: ""
-        } finally { c.disconnect() }
-    }
+    private fun post(path: String, body: String): String = http(api + path, body)
+}
+
+internal fun httpPost(url: String, body: String): String {
+    val c = URL(url).openConnection() as HttpURLConnection
+    try {
+        val bytes = body.toByteArray(Charsets.UTF_8)
+        c.requestMethod = "POST"; c.connectTimeout = Session.TIMEOUT_MS; c.readTimeout = Session.TIMEOUT_MS; c.useCaches = false; c.doOutput = true; c.instanceFollowRedirects = false
+        c.setRequestProperty("Content-Type", "text/plain")
+        // the platform's default User-Agent names the phone's model and system build; this says only what the body already says
+        c.setRequestProperty("User-Agent", "stork-live-android/${Session.VERSION}")
+        c.setFixedLengthStreamingMode(bytes.size)
+        c.outputStream.use { it.write(bytes) }
+        val stream = if (c.responseCode >= 400) c.errorStream else c.inputStream
+        return stream?.use { it.readBytes().toString(Charsets.UTF_8) } ?: ""
+    } finally { c.disconnect() }
 }

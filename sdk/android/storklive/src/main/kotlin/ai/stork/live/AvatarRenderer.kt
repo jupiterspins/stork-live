@@ -22,7 +22,7 @@ import java.util.concurrent.atomic.AtomicReference
 /**
  * backgroundSort: work out the draw order on a background thread (false: on the calling thread, every frame with its own order; for tests).
  * tightQuads: draw each Gaussian in a quad that only covers the pixels it can colour, instead of the web shader's larger square. Same picture
- * (to within rounding), fewer pixels shaded; off by default so that the shaders are the web client's, unchanged.
+ * (to within rounding), fewer pixels shaded. On by default (since 0.2.0); false gives the web client's shaders, unchanged.
  */
 public class AvatarRenderer(pack: AvatarPack, private val backgroundSort: Boolean = true, private val exactZ: Boolean = true, public val tightQuads: Boolean = true) {
     /** the processor's per-frame work */
