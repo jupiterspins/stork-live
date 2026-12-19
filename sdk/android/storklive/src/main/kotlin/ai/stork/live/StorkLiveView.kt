@@ -48,10 +48,20 @@ import javax.microedition.khronos.opengles.GL10
 import kotlin.math.floor
 import kotlin.math.min
 
-/** What the view has measured since it started or since [StorkLiveView.resetStats]. Times are milliseconds per drawn frame. */
+/**
+ * What the view has measured since it started or since [StorkLiveView.resetStats]. Times are milliseconds per drawn frame.
+ *
+ * Two clocks: pictures ("frames": [framesDrawn], [fps] and the times) are drawn up to [StorkLiveView.maxFramesPerSecond] a second (60 by
+ * default) with the motion blended between steps; the motion ("steps": [stepsShown], [stepsSkipped]) moves on 25 times a second, and
+ * everything counted per video frame (the lip counters, the spoken time) goes by steps.
+ */
 public data class StorkLiveStats(
     public val seconds: Double,
-    public val framesDrawn: Int, val framesSkipped: Int, val fps: Double,
+    /** pictures drawn, and pictures per second over the time between the first and the newest (up to maxFramesPerSecond, not 25) */
+    public val framesDrawn: Int,
+    @Deprecated("Counts 25-a-second steps without a picture, not frames; the same as stepsSkipped.", ReplaceWith("stepsSkipped"))
+    val framesSkipped: Int,
+    val fps: Double,
     /** processor time on the drawing thread per frame (controls, mesh, uploads, issuing the draw calls) */
     public val cpuMsMean: Double, val cpuMsP95: Double,
     /** graphics-chip time per frame (the three passes), when the chip can report it; otherwise NaN */
@@ -64,6 +74,8 @@ public data class StorkLiveStats(
     /** milliseconds of lip-model work per second of speech */
     public val lipModelMsPerSecond: Double,
     public val gpu: String, val gpuTiming: String,
+    /** 25-a-second steps with a picture drawn, and steps that passed without one (a rate below 25 on purpose, or a hitch); together they grow by 25 a second while drawing */
+    public val stepsShown: Int = 0, val stepsSkipped: Int = 0,
 )
 
 public class StorkLiveView @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null) : GLSurfaceView(context, attrs), GLSurfaceView.Renderer, Choreographer.FrameCallback {
@@ -211,13 +223,14 @@ public class StorkLiveView @JvmOverloads constructor(context: Context, attrs: At
     // drawing thread only
     private var renderer: AvatarRenderer? = null
     @Volatile private var idleDriver: IdleDriver? = null
-    private var t0 = 0L; private var shown = -1; private var lastDraw = 0L; @Volatile private var missed = 0
+    private val clock = StepClock()                                 // steps 25 a second (FramePacing.kt); t0 is read by the main thread too
+    private var lastDraw = 0L
     private var viewW = 0; private var viewH = 0
     @Volatile private var markLink: FloatArray? = null
     @Volatile private var pictureSize = 512
 
     // main thread only
-    private var lastRequest = 0L; private var requested = -1; private var ticking = false
+    private val gate = DrawGate(); private var ticking = false
 
     // counted sessions (Session.kt): one per load; the calls are made on their own thread and nothing waits for them
     private val counter: ExecutorService = Executors.newSingleThreadExecutor { r -> Thread(r, "stork-live-session").apply { isDaemon = true } }
@@ -231,7 +244,7 @@ public class StorkLiveView @JvmOverloads constructor(context: Context, attrs: At
 
     // statistics (drawing thread writes, anyone reads)
     private val statLock = Any()
-    private var sDrawn = 0; private var sSkipped = 0; private var sStart = 0L; private var sFirst = 0L; private var sLast = 0L
+    private var sDrawn = 0; private var sSteps = 0; private var sSkipped = 0; private var sStart = 0L; private var sFirst = 0L; private var sLast = 0L
     private val cpu = Ring(); private val gpuT = Ring(); private val both = Ring(); private val pendingCpu = ArrayDeque<Double>()
     private var lipDrawn = 0; private var lipLate = 0; private var lipMsPerSecond = 0.0
     private var drawnLipFrame = -1; private var drawnBs = FloatArray(0)
@@ -329,8 +342,8 @@ public class StorkLiveView @JvmOverloads constructor(context: Context, attrs: At
             r.setNotice(notice)
             synchronized(statLock) { gpuName = r.gpu; gpuTiming = r.gpuTiming; pendingCpu.clear() }
             renderer = r
-            if (t0 == 0L) { t0 = System.nanoTime(); synchronized(statLock) { sStart = t0 } }
-            pacing.startGrace(nowS())                                              // a load: its hitches are not slowness
+            if (clock.t0 == 0L) { clock.restart(System.nanoTime()); synchronized(statLock) { sStart = clock.t0 } }
+            pacing.reset(nowS())                                                   // a new avatar: misses start from zero, and its hitches are not slowness
             main.post { if (face != null) count(face); onReady?.invoke(); startTicking() }
             requestRender()
         } catch (e: Throwable) { renderer = null; main.post { onError?.invoke(StorkLiveError.Render(e)) } }
@@ -472,7 +485,8 @@ public class StorkLiveView @JvmOverloads constructor(context: Context, attrs: At
 
     private fun startTicking() {
         if (!ticking && isAttachedToWindow && !destroyed) {
-            ticking = true; pacing.startGrace(nowS())                        // drawing again (attach, resume, lifecycle): hitches are not slowness
+            // drawing again (attach, resume, lifecycle): misses start from zero, hitches are not slowness, and the pause is not a gap between steps
+            ticking = true; pacing.reset(nowS()); clock.resync()
             Choreographer.getInstance().postFrameCallback(this)
         }
     }
@@ -480,18 +494,15 @@ public class StorkLiveView @JvmOverloads constructor(context: Context, attrs: At
 
     override fun doFrame(frameTimeNanos: Long) {
         if (!ticking) return
-        val start = t0
+        val start = clock.t0
         if (start != 0L) {
             // a frame every display tick, at most `maxFramesPerSecond`; motion is blended between the 25 steps a second. A phone that misses
-            // steps draws 30 a second, then one frame per step (FramePacing); a hot phone at most `degradedFramesPerSecond`.
+            // steps draws 30 a second, then one frame per step (FramePacing); a hot phone at most `degradedFramesPerSecond`. Steps passed
+            // without a picture are counted and stepped through by the drawing thread (StepClock).
             val fps = targetFps()
-            if (pacing.fallback == 25 && fps >= 25) { val i = floor((System.nanoTime() - start) / 1e9 * IdleDriver.FPS).toInt(); if (i != requested) { requested = i; requestRender() } }
-            else {
-                val gap = 1e9 / fps
-                if (frameTimeNanos - lastRequest >= gap - 2_000_000) { lastRequest = frameTimeNanos; requestRender() }
-                // a low rate (hot phone): ask to be called back only when the next picture is due, not at every vsync
-                if (fps < 30) { val delayMs = ((lastRequest + gap - System.nanoTime()) / 1e6 - 4).toLong().coerceIn(0L, 80L); Choreographer.getInstance().postFrameCallbackDelayed(this, delayMs); return }
-            }
+            if (gate.want(frameTimeNanos, start, fps)) requestRender()
+            // a low rate (hot phone): ask to be called back only when the next picture is due, not at every vsync
+            if (fps < 25) { val delayMs = ((gate.nextDue(fps) - System.nanoTime()) / 1e6 - 4).toLong().coerceIn(0L, 80L); Choreographer.getInstance().postFrameCallbackDelayed(this, delayMs); return }
         }
         Choreographer.getInstance().postFrameCallback(this)
     }
@@ -608,36 +619,36 @@ public class StorkLiveView @JvmOverloads constructor(context: Context, attrs: At
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0); GLES30.glViewport(0, 0, viewW, viewH); GLES30.glDisable(GLES30.GL_SCISSOR_TEST)
         GLES30.glClearColor(0f, 0f, 0f, 1f); GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
         if (r == null || id == null) return
-        val now = System.nanoTime(); val x = (now - t0) / 1e9 * IdleDriver.FPS; val i = floor(x).toInt(); val fr = x - i
+        val now = System.nanoTime(); clock.tick(now); val i = clock.i; val fr = clock.fr
         val dtMs = if (lastDraw == 0L) 40.0 else min(100.0, (now - lastDraw) / 1e6); lastDraw = now
         val sp = speech
-        if (i != shown) {
+        if (clock.newStep) {
             // once per 40 ms step: the speech frame is counted, blinks, head and gestures move on (counts stay per video frame, 25 a second)
-            val skipped = if (shown >= 0) i - shown - 1 else 0; val prev = shown; shown = i
-            if (prev >= 0 && pacing.stepped(i - prev, now / 1e9, counting = targetFps() >= 25)) main.post { updatePerformance() }
+            val steps = clock.steps; val skipped = steps - 1                  // steps passed without a picture are counted and stepped through too
+            if (clock.gap >= 1 && pacing.stepped(clock.gap, now / 1e9, counting = targetFps() >= 25)) main.post { updatePerformance() }
             // mouth: the speech frame due now if it has arrived (managed speech, or sound pushed by the app), else whatever setMouth gave, else ease back to rest
             val host = voice.host; var mouth: FloatArray? = null; var heard = false; var spoke = false; var drivenFrame = -1
             if (sp != null) {
-                mouth = sp.mouth(now); heard = sp.soundHeard(now); spoke = sp.due; if (mouth != null) drivenFrame = sp.lastFrame
+                mouth = sp.mouth(now, steps); heard = sp.soundHeard(now); spoke = sp.due; if (mouth != null) drivenFrame = sp.lastFrame
                 synchronized(statLock) { lipDrawn = sp.drawn; lipLate = sp.late; lipMsPerSecond = sp.modelMsPerSecond }
                 if (sp.ended(now)) voice.end(sp)
             } else if (host != null && audioMode == AudioMode.HOST) {
-                mouth = host.mouth(now, hostMouth); heard = host.soundHeard(now); spoke = heard; if (mouth != null) drivenFrame = host.lastFrame
+                mouth = host.mouth(now, hostMouth, steps); heard = host.soundHeard(now); spoke = heard; if (mouth != null) drivenFrame = host.lastFrame
                 synchronized(statLock) { lipDrawn = host.drawn; lipLate = host.late; lipMsPerSecond = host.modelMsPerSecond }
             }
             val given = pendingMouth; pendingMouth = null; stepGiven = given
             if (mouth == null && given != null) mouthGivenUntil = now + (SpeechSession.SPEECH_HOLD * 1e9).toLong()
             if (now < mouthGivenUntil) { heard = true; spoke = true }
             // counted as the web client counts: every video frame of the 25 a second during which she is speaking (frames this phone skipped included)
-            if (spoke) { spokenFrames.addAndGet(if (wasSpeaking) (1 + skipped).coerceIn(1, 25).toLong() else 1L); wasSpeaking = true } else wasSpeaking = false
+            if (spoke) { spokenFrames.addAndGet(if (wasSpeaking) steps.toLong() else 1L); wasSpeaking = true } else wasSpeaking = false
             val speakingAnswer = heard
             if (speakingAnswer != speakingNow) { speakingNow = speakingAnswer; main.post { onSpeakingChanged?.invoke(speakingAnswer) } }
             if (state == ConversationState.SPEAKING) heard = true
             // steps not drawn (a capped rate, a missed step) are still stepped through, so head, blinks and gestures keep their timing
-            if (prev >= 0 && skipped in 1..4) for (k in prev + 1 until i) id.step(k, heard)
+            for (k in i - skipped until i) id.step(k, heard)
             id.step(i, heard)
             stepFrame = drivenFrame
-            synchronized(statLock) { sSkipped += skipped }
+            synchronized(statLock) { sSteps++; sSkipped += skipped }
         }
         // every drawn frame: the smoothed mouth for this very moment (the SDK's own speech, or host audio; else whatever setMouth gave),
         // blended blinks, head and gestures. Smoothing reads frame f + 1, which has always arrived by now: no added delay in either mode.
@@ -663,7 +674,7 @@ public class StorkLiveView @JvmOverloads constructor(context: Context, attrs: At
         val span = if (sDrawn > 1) (sLast - sFirst) / 1e9 else 0.0
         StorkLiveStats(
             seconds = if (sStart == 0L) 0.0 else (System.nanoTime() - sStart) / 1e9,
-            framesDrawn = sDrawn, framesSkipped = sSkipped, fps = if (span > 0) (sDrawn - 1) / span else 0.0,
+            framesDrawn = sDrawn, framesSkipped = sSkipped, fps = if (span > 0) (sDrawn - 1) / span else 0.0, stepsShown = sSteps, stepsSkipped = sSkipped,
             cpuMsMean = cpu.mean, cpuMsP95 = cpu.p95, gpuMsMean = gpuT.mean, gpuMsP95 = gpuT.p95, frameMsMean = both.mean, frameMsP95 = both.p95,
             sortMsMean = if (lag0[0] > lagBase[0]) (lag0[2] - lagBase[2]) / (lag0[0] - lagBase[0]) else Double.NaN,
             orderAgeFrames = if (lag0[0] > lagBase[0]) (lag0[1] - lagBase[1]) / (lag0[0] - lagBase[0]) else Double.NaN,
@@ -673,7 +684,7 @@ public class StorkLiveView @JvmOverloads constructor(context: Context, attrs: At
     private var lagBase = DoubleArray(3)
 
     /** Starts the frame statistics afresh (the lip counters restart with each speak). */
-    public fun resetStats(): Unit = synchronized(statLock) { sDrawn = 0; sSkipped = 0; sStart = System.nanoTime(); sFirst = 0; sLast = 0; cpu.clear(); gpuT.clear(); both.clear(); pendingCpu.clear(); lagBase = lag0.clone() }
+    public fun resetStats(): Unit = synchronized(statLock) { sDrawn = 0; sSteps = 0; sSkipped = 0; sStart = System.nanoTime(); sFirst = 0; sLast = 0; cpu.clear(); gpuT.clear(); both.clear(); pendingCpu.clear(); lagBase = lag0.clone() }
 
     // ---- the mark of a free avatar is a link, as on the web; so is the band, which leads to the free key
 

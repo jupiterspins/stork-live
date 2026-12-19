@@ -218,7 +218,9 @@ final class HostAudioPipeline: @unchecked Sendable {
         set { lock.lock(); _threshold = max(0, newValue); lock.unlock(); queue.async { [weak self] in self?.motion?.silenceThreshold = max(0, newValue) } }
     }
 
-    /// Seconds between a sample being pushed and its lip frame being shown: the model's look-ahead and working time, one drain, one video frame.
+    /// Seconds between a sample being pushed and its lip frame being shown: the model's look-ahead and working time (0.215 s), one drain
+    /// (0.01 s) and one video frame (0.04 s): 0.265 s. Frame f, the mouth for stream time f / 25, is needed from `lipLatency` + (f - 1) / 25
+    /// after the stream's first sample was pushed (the blend towards it starts then) and is shown unblended at `lipLatency` + f / 25.
     var lipLatency: Double {
         lock.lock(); if let l = _latency { lock.unlock(); return l }; lock.unlock()
         let d = (try? loadMotion().delay) ?? 0.215
@@ -426,25 +428,28 @@ final class HostAudioPipeline: @unchecked Sendable {
     /// When the stream's first sample was pushed (nil: no stream). For tests.
     var streamAnchor: Double? { lock.lock(); defer { lock.unlock() }; return anchor }
 
-    /// The lip frame due at `now`, if it has been produced: 16 controls in the first presenter's space.
-    func mouth(at now: Double) -> [Float]? {
+    /// The lip frame due at `now`, if it has been produced: 16 controls in the first presenter's space. `steps`: video frames this call
+    /// stands for (more than 1 when steps passed without a call); each one's own frame is counted in `framesShown` if it was made.
+    func mouth(at now: Double, steps: Int = 1) -> [Float]? {
         let latency = lipLatency
         lock.lock(); defer { lock.unlock() }
         guard let f = frameIndex(at: now, latency: latency) else { return nil }
         let m = frames[f]
-        if m != nil { _shown += 1 }
+        for k in max(0, f - max(1, min(25, steps)) + 1)...f where frames[k] != nil { _shown += 1 }
         for k in frames.keys where k < f - 2 { frames[k] = nil }
         return m
     }
 
     /// The mouth at `now` for a frame drawn between video frames (up to 60 a second), smoothed and blended exactly as
     /// `SpeechSession.smoothMouth`: each lip frame is mixed with its neighbours ([w, 1 - 2w, w]) and the two either side of `now` are
-    /// blended by where it falls. Counts nothing: `mouth(at:)` is called once per video frame for that.
+    /// blended by where it falls. Frame f is shown unblended `lipLatency` after stream time f / 25 was pushed. Counts nothing:
+    /// `mouth(at:)` is called once per video frame for that. The anchor moves by at most 1 ms per 10 ms drain, so the mouth never runs
+    /// backwards within a stream.
     func smoothMouth(at now: Double, w: Double) -> [Float]? {
         let latency = lipLatency
         lock.lock(); defer { lock.unlock() }
         guard let a0 = anchor else { return nil }
-        let x = (now - a0 - latency) * HostAudioPipeline.fps + 0.5, a = Int(x.rounded(.down)), u = Float(x - Double(a))   // frame f is centred on its 40 ms
+        let x = (now - a0 - latency) * HostAudioPipeline.fps, a = Int(x.rounded(.down)), u = Float(x - Double(a))
         guard a >= 0 else { return nil }
         let wf = Float(max(0, min(0.25, w)))
         func s(_ f: Int) -> [Float]? {

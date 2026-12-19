@@ -224,15 +224,33 @@ internal class SpeechSession(
     /** True once a finite stream has been heard to its end plus 0.4 s (when the web client stops by itself). */
     fun ended(nowNs: Long): Boolean { val t = synchronized(lock) { total }; return t >= 0 && heardSeconds(nowNs) >= t.toDouble() / RATE + 0.4 }
 
-    /** The speech frame due at `nowNs`, if it has arrived. Counts frames drawn and late as the web client does. */
-    fun mouth(nowNs: Long): FloatArray? {
+    // the stream time the lips have shown, per session: it only moves forward (drawing thread)
+    private var shownUpTo = Double.NEGATIVE_INFINITY
+
+    /**
+     * Seconds of the stream whose mouth is shown at `nowNs`: [heardSeconds], never less than at an earlier call. The audio clock is
+     * re-read ten times a second and a new reading can be a little behind the estimate it replaces; held here, the mouth (sampled up to
+     * 60 times a second) never twitches back.
+     */
+    private fun shownSeconds(nowNs: Long): Double {
+        val h = heardSeconds(nowNs)
+        if (h > shownUpTo) shownUpTo = h
+        return shownUpTo
+    }
+
+    /**
+     * The speech frame due at `nowNs`, if it has arrived. Counts frames drawn and late as the web client does. `steps`: video frames this
+     * call stands for (more than 1 when steps passed without a picture); each one is counted drawn or late by its own frame.
+     */
+    fun mouth(nowNs: Long, steps: Int = 1): FloatArray? {
         if (!active || !started) { due = false; return null }
-        val f = floor(heardSeconds(nowNs) * FPS).toInt() + 1
+        val f = floor(shownSeconds(nowNs) * FPS).toInt() + 1
         due = f >= 0
         if (f < 0) return null
         synchronized(lock) {
+            for (k in maxOf(0, f - steps.coerceIn(1, 25) + 1)..f) { if (frames[k] != null) drawn++ else if (sent > 0) late++ }
             val m = frames[f]
-            if (m != null) { drawn++; lastFrame = f } else if (sent > 0) late++
+            if (m != null) lastFrame = f
             frames.keys.removeAll { it < f - 2 }
             return m
         }
@@ -242,10 +260,14 @@ internal class SpeechSession(
      * The mouth at `nowNs` for a frame drawn between video frames: the speech frames either side, each smoothed with its neighbours
      * ([w, 1 - 2w, w]; the model's output flickers from one 40 ms frame to the next), blended by where the moment falls. Counts
      * nothing: [mouth] is called once per video frame for that.
+     *
+     * Timing: frame f is shown unblended when stream time f / 25 is heard, where the frame held for a whole step (what [mouth] hands out,
+     * frame floor(s) + 1 over s .. s + 1) is centred on average: the lips are exactly as late as before 0.2.3, which sampled s + 0.5 and
+     * was 20 ms early. It reads frames floor(s) and floor(s) + 1, the one [mouth] needs anyway: no added delay. Never runs backwards.
      */
     fun smoothMouth(nowNs: Long, w: Double): FloatArray? {
         if (!active || !started) return null
-        val x = heardSeconds(nowNs) * FPS + 0.5; if (x.isNaN() || x < 0) return null
+        val x = shownSeconds(nowNs) * FPS; if (x.isNaN() || x < 0) return null
         val a = floor(x).toInt(); val u = (x - a).toFloat(); val wf = w.coerceIn(0.0, 0.25).toFloat()
         synchronized(lock) {
             fun s(f: Int): FloatArray? {

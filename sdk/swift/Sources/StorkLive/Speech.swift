@@ -303,7 +303,8 @@ final class SpeechSession {
 
     /// Once per video frame: the speech frame due at `now`, if it has arrived. Counts frames drawn and late as the web client does
     /// (a frame is late when its sound is playing and the model has not produced it yet).
-    /// `steps`: video frames this call stands for (1, or more when the view drew fewer frames than 25 a second and skipped steps; each is counted).
+    /// `steps`: video frames this call stands for (1, or more when steps passed without a call, a hitch; each is counted: spoken,
+    /// and drawn or late by its own frame).
     func mouth(at now: Double, steps: Int = 1) -> [Float]? {
         guard isOpen else {
             if engine.isRunning, now - closedAt > SpeechSession.engineIdle { engine.pause() }
@@ -314,9 +315,12 @@ final class SpeechSession {
         lock.lock(); defer { lock.unlock() }
         let f = Int(((now - tPlay) * SpeechSession.fps).rounded(.down)) + 1
         guard f >= 0 else { return nil }
-        spokenFrames += max(1, min(25, steps))
+        let first = max(0, f - max(1, min(25, steps)) + 1)                           // the frames of the steps passed since the last call, and this one
+        spokenFrames += f - first + 1
+        for k in first...f {
+            if frames[k] != nil { drawn += 1; if firstLip == nil { firstLip = now } } else if Double(k - 1) / SpeechSession.fps < queued { late += 1 }
+        }
         let m = frames[f]
-        if m != nil { drawn += 1; if firstLip == nil { firstLip = now } } else if Double(f - 1) / SpeechSession.fps < queued { late += 1 }
         for k in frames.keys where k < f - 2 { frames[k] = nil }
         return m
     }
@@ -324,10 +328,15 @@ final class SpeechSession {
     /// The mouth at `now` for a frame drawn between video frames: the speech frames either side, each smoothed with its neighbours
     /// ([w, 1 - 2w, w]; the model's output flickers from one 40 ms frame to the next), blended by where `now` falls. Counts nothing:
     /// call `mouth(at:)` once per video frame for that.
+    ///
+    /// Timing: frame f is shown unblended when stream time f / 25 is heard. That is where the frame held for a whole step (what
+    /// `mouth(at:)` hands out, frame floor(s) + 1 over s .. s + 1) is centred on average, so the lips are exactly as late as before 0.2.2
+    /// (0.2.2 sampled s + 0.5, 20 ms early). It reads frames floor(s) and floor(s) + 1, the frame `mouth(at:)` needs anyway: no added
+    /// delay. The time line of a reply only runs forward (tPlay is fixed), so the mouth never runs backwards.
     func smoothMouth(at now: Double, w: Double) -> [Float]? {
         guard isOpen else { return nil }
         lock.lock(); defer { lock.unlock() }
-        let x = (now - tPlay) * SpeechSession.fps + 0.5, a = Int(x.rounded(.down)), u = Float(x - Double(a))   // frame f is centred on its 40 ms
+        let x = (now - tPlay) * SpeechSession.fps, a = Int(x.rounded(.down)), u = Float(x - Double(a))
         guard a >= 0 else { return nil }
         let wf = Float(max(0, min(0.25, w)))
         func s(_ f: Int) -> [Float]? {

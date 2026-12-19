@@ -140,7 +140,7 @@ class MainActivity : Activity() {
     private fun num(v: Double): Any = if (v.isNaN() || v.isInfinite()) JSONObject.NULL else Math.round(v * 1000) / 1000.0
 
     private fun json(s: StorkLiveStats) = JSONObject()
-        .put("seconds", num(s.seconds)).put("framesDrawn", s.framesDrawn).put("framesSkipped", s.framesSkipped).put("fps", num(s.fps))
+        .put("seconds", num(s.seconds)).put("framesDrawn", s.framesDrawn).put("stepsShown", s.stepsShown).put("stepsSkipped", s.stepsSkipped).put("fps", num(s.fps))
         .put("cpuMsMean", num(s.cpuMsMean)).put("cpuMsP95", num(s.cpuMsP95)).put("gpuMsMean", num(s.gpuMsMean)).put("gpuMsP95", num(s.gpuMsP95))
         .put("frameMsMean", num(s.frameMsMean)).put("frameMsP95", num(s.frameMsP95)).put("sortMsMean", num(s.sortMsMean)).put("orderAgeFrames", num(s.orderAgeFrames))
         .put("lipFramesDrawn", s.lipFramesDrawn).put("lipFramesLate", s.lipFramesLate).put("lipModelMsPerSecondOfSpeech", num(s.lipModelMsPerSecond))

@@ -26,16 +26,23 @@ import AppKit
 #endif
 
 /// What the view has measured since it started drawing (the newest 2,000 frames for the spreads).
+///
+/// Two clocks: pictures ("frames": `framesDrawn`, `fps`, `intervalMs` and the times) are drawn up to `maxFramesPerSecond` a second
+/// (60 by default), with the motion blended between steps; the avatar's motion ("steps": `stepsShown`, `stepsSkipped`) moves on 25 times
+/// a second, and everything counted per video frame (the lip counters, the spoken time) goes by steps.
 public struct StorkLiveStats: Codable {
     public struct Spread: Codable { public var mean = 0.0, p95 = 0.0; public init() {}; init(mean: Double, p95: Double) { self.mean = mean; self.p95 = p95 } }
     public init() {}
-    /// Frames handed to the display, and frames skipped because three were already waiting for the graphics chip.
+    /// Pictures handed to the display, and pictures not drawn because three were already waiting for the graphics chip.
     public var framesDrawn = 0, framesSkipped = 0
-    /// Seconds between the first and the newest frame, and frames per second over that time (the avatar's clock runs at 25).
+    /// Seconds between the first and the newest picture, and pictures per second over that time (up to `maxFramesPerSecond`, not 25).
     public var seconds = 0.0, fps = 0.0
-    /// From the start of a frame's work until the graphics chip has finished it, in milliseconds.
+    /// 25-a-second steps with at least one picture drawn, and steps that passed without one (a rate below 25 on purpose, or a hitch).
+    /// Their sum grows by 25 a second while the view is drawing.
+    public var stepsShown = 0, stepsSkipped = 0
+    /// From the start of a picture's work until the graphics chip has finished it, in milliseconds.
     public var frameMs = Spread()
-    /// Milliseconds between one frame and the next.
+    /// Milliseconds between one picture and the next.
     public var intervalMs = Spread()
     /// On the main thread: controls, mesh, blend weights, the mark, encoding.
     public var cpuMs = Spread()
@@ -58,7 +65,7 @@ public struct StorkLiveStats: Codable {
 
 final class StatsCollector {
     private let lock = NSLock()
-    private var drawn = 0, skipped = 0, first = 0.0, last = 0.0, lagSum = 0
+    private var drawn = 0, skipped = 0, first = 0.0, last = 0.0, lagSum = 0, stepsShown = 0, stepsSkipped = 0
     private var frame: [Double] = [], interval: [Double] = [], cpu: [Double] = [], gpu: [Double] = [], sort: [Double] = []
     private var w = 0, h = 0
 
@@ -69,6 +76,8 @@ final class StatsCollector {
         push(&frame, r.frameMs); push(&cpu, r.cpuMs); push(&gpu, r.gpuMs); if r.sortMs > 0 { push(&sort, r.sortMs) }
     }
     func skip() { lock.lock(); skipped += 1; lock.unlock() }
+    /// Steps passed: `shown` with a picture, `missed` without one.
+    func steps(shown: Int, missed: Int) { lock.lock(); stepsShown += shown; stepsSkipped += missed; lock.unlock() }
     private func push(_ a: inout [Double], _ v: Double) { if a.count >= 2000 { a.removeFirst(a.count - 1999) }; a.append(v) }
 
     var stats: StorkLiveStats {
@@ -78,7 +87,7 @@ final class StatsCollector {
             let s = v.sorted(); return .init(mean: v.reduce(0, +) / Double(v.count), p95: s[min(s.count - 1, Int(Double(s.count) * 0.95))])
         }
         var o = StorkLiveStats()
-        o.framesDrawn = drawn; o.framesSkipped = skipped; o.seconds = last - first; o.fps = drawn > 1 && last > first ? Double(drawn - 1) / (last - first) : 0
+        o.framesDrawn = drawn; o.framesSkipped = skipped; o.stepsShown = stepsShown; o.stepsSkipped = stepsSkipped; o.seconds = last - first; o.fps = drawn > 1 && last > first ? Double(drawn - 1) / (last - first) : 0
         o.frameMs = spread(frame); o.intervalMs = spread(interval); o.cpuMs = spread(cpu); o.gpuMs = spread(gpu); o.sortMs = spread(sort)
         o.orderLagFrames = drawn > 0 ? Double(lagSum) / Double(drawn) : 0; o.drawableWidth = w; o.drawableHeight = h
         return o
@@ -127,9 +136,10 @@ public final class StorkLiveView: MTKView {
     public var isReady: Bool { renderer != nil }
 
     private var driver: IdleDriver?
-    private var t0 = 0.0, shown = -1
+    var clock = FrameClock()                               // steps 25 a second, pictures at the target rate (FramePacing.swift)
     private var pendingMouth: [Float]?, stepMouth: [Float]?
     private var lastDraw = -1.0
+    private var pictureStep = -1, pictureStepDrawn = false // for stepsShown / stepsSkipped
     var pacing = FramePacing()                             // the missed-step fallback and the heat cap (FramePacing.swift)
     private var mouthGivenUntil = -Double.infinity       // setMouth counts as speech for the head, held as long as heard sound is
     /// How the head moves while she is silent: `.natural` (default, a slow small sway), `.still` (only breathing and blinks) or `.track`
@@ -139,7 +149,8 @@ public final class StorkLiveView: MTKView {
     /// Applies to every source of lip frames: `speak`, `appendAudio` and `pushPlayedAudio`.
     public var smooth: Double = 0.8
     /// Most frames drawn per second (default 60). Motion is worked out 25 times a second and blended in between; a device that falls behind
-    /// draws 30, then one frame per step. While the device is hot or in Low Power Mode `degradedFramesPerSecond` caps it.
+    /// draws 30, then one frame per step. While the device is hot or in Low Power Mode `degradedFramesPerSecond` caps it. The display link
+    /// itself runs at 60 (or this, when higher) whatever the rate, so that every step is visited and counted; the rate is kept in code.
     public var maxFramesPerSecond: Int = 60 { didSet { applyFrameRate() } }
     private var collector = StatsCollector()
     private var snapshots: [(CGImage?) -> Void] = []
@@ -149,7 +160,9 @@ public final class StorkLiveView: MTKView {
     /// Seconds a piece of sound is held back so the lips can keep up; nil uses the web client's head start (the lip model's 0.215 s + 0.064 s) plus one video frame: 0.319 s.
     /// Set it before the first speech.
     public var speechDelay: Double? = nil
-    /// Called (off the main thread) with every finished picture and the moment of its video frame on the clock of CACurrentMediaTime(). For recording.
+    /// Called (off the main thread) with one picture per 25-a-second step and the moment of its video frame on the clock of
+    /// CACurrentMediaTime(): the picture shows exactly that moment (the step's start), whatever the drawing rate. For recording. While it
+    /// is set the view draws at least once per step, also below 25 a second.
     public var onFrame: ((CGImage, Double) -> Void)?
     /// When the first sample of the reply now being spoken is heard, on the same clock; nil while she is not speaking.
     public var speechStartTime: Double? { speech.flatMap { $0.isOpen ? $0.tPlay : nil } }
@@ -341,7 +354,9 @@ public final class StorkLiveView: MTKView {
         d.conversation = conversationState
         sayUsage(last: true)                             // the avatar that was on screen until now
         renderer = r; driver = d; collector = StatsCollector()
-        t0 = CACurrentMediaTime(); shown = -1; pendingMouth = nil; stepMouth = nil; lastDraw = -1; pacing.startGrace(t0)
+        let t0 = CACurrentMediaTime()
+        clock.restart(t0); pendingMouth = nil; stepMouth = nil; lastDraw = -1; pictureStep = -1; pacing.reset(t0)   // a new avatar: misses start from zero
+        applyFrameRate()
         applyMotionSettings()
         updatePaused()
         count(face)
@@ -402,12 +417,15 @@ public final class StorkLiveView: MTKView {
         updatePaused()
         #endif
     }
-    @objc private func comingBack() { inBackground = false; pacing.startGrace(CACurrentMediaTime()); updatePaused() }
+    @objc private func comingBack() { inBackground = false; resumed(); updatePaused() }
 
     private func updatePaused() {
         let pause = renderer == nil || inBackground || window == nil
-        if isPaused != pause { isPaused = pause; if !pause { pacing.startGrace(CACurrentMediaTime()) } }   // drawing again: hitches are not slowness
+        if isPaused != pause { isPaused = pause; if !pause { resumed() } }
     }
+    /// Drawing again after a pause: misses start from zero and are ignored for a moment (hitches are not slowness), and the pause itself
+    /// is not a gap between steps.
+    private func resumed() { pacing.reset(CACurrentMediaTime()); clock.resync(); lastDraw = -1; pictureStep = -1; applyFrameRate() }
 
     #if canImport(UIKit)
     public override func didMoveToWindow() {
@@ -453,12 +471,13 @@ public final class StorkLiveView: MTKView {
             applyFrameRate(); onDegradedChange?(now, thermal)
         } else { applyFrameRate() }
     }
-    /// The rate asked of the display: `maxFramesPerSecond` (25…120); 30 once the device has missed steps twice or the graphics chip fell
+    /// The rate pictures are drawn at: `maxFramesPerSecond` (25…120); 30 once the device has missed steps twice or the graphics chip fell
     /// behind, one frame per step (25) after six misses; and at most `degradedFramesPerSecond` while hot or in Low Power Mode.
     /// Misses are ignored for 3 s after a load, a return from the background or a cool-down, and forgotten one per 10 s without one.
     var targetFramesPerSecond: Int { pacing.target(maxFPS: maxFramesPerSecond, degraded: isDegraded, degradedFPS: degradedFramesPerSecond) }
+    /// The display link runs at `FrameClock.displayRate` (60, or `maxFramesPerSecond` when higher) and `draw` keeps the target rate in code.
     private func applyFrameRate() {
-        let fps = targetFramesPerSecond
+        let fps = FrameClock.displayRate(maxFPS: maxFramesPerSecond)
         if preferredFramesPerSecond != fps { preferredFramesPerSecond = fps }
     }
 
@@ -491,8 +510,10 @@ public final class StorkLiveView: MTKView {
     }
 
     /// Seconds by which the lips trail the sound: in `.host` mode, the time from `pushPlayedAudio` to the matching lip frame on screen
-    /// (the model's look-ahead, its working time and one video frame; about 0.28 s). Delay your playout by this much so voice and lips meet;
-    /// the sound should never lead the lips by more than about 45 ms. In `.managed` mode the SDK delays its own sound by `speechDelay`.
+    /// (the model's look-ahead and working time 0.215 s, one 10 ms drain and one video frame: 0.265 s; the mouth for stream time t is
+    /// shown unblended at push time + 0.265 s). Delay your playout by this much so voice and lips meet; the sound should never lead the
+    /// lips by more than about 45 ms. In `.managed` mode the SDK delays its own sound by `speechDelay` (0.319 s by default) and the lips
+    /// meet the sound as it is heard.
     public var lipLatency: TimeInterval {
         audioMode == .host ? hostAudio.lipLatency : (speechDelay ?? (hostAudio.lipLatency - HostAudioPipeline.interval - 0.04 + SpeechSession.callbackLead + SpeechSession.tickLead))
     }
@@ -569,46 +590,51 @@ public final class StorkLiveView: MTKView {
 
     public override func draw(_ rect: CGRect) {
         guard let r = renderer, driver != nil else { return }
-        let now = CACurrentMediaTime(), x = (now - t0) * IdleDriver.fps, i = Int(x.rounded(.down)), fr = x - Double(i)
-        guard let drawable = currentDrawable else { return }
-        let dt = lastDraw < 0 ? 40 : min(100, (now - lastDraw) * 1000); lastDraw = now
-        let host = audioMode == .host
-        // once per 40 ms: the speech frame is counted, blinks, head and gestures move on (the counts stay per video frame, 25 a second)
-        let isStep = i != shown
-        if isStep {
-            let skipped = shown >= 0 ? i - shown - 1 : 0, prev = shown
-            // steps this device could not draw in time (a longer gap is a pause, not slowness): 30 a second, then one frame per step.
-            // Not counted while the rate is below 25 on purpose (hot device, Low Power Mode): skipping steps is expected then.
-            if shown >= 0, pacing.stepped(gap: i - shown, now: now, counting: targetFramesPerSecond >= 25) { applyFrameRate() }
-            shown = i
-            let steps = 1 + max(0, min(24, skipped))                                    // skipped steps are counted too (the web client's rule)
-            let spoken = host ? hostAudio.mouth(at: now) : speech?.mouth(at: now, steps: steps)
+        let now = CACurrentMediaTime()
+        let fps = targetFramesPerSecond
+        // every display-link callback (60 a second): the step bookkeeping, drawn or not (FrameClock)
+        let tk = clock.tick(now: now, fps: fps, everyStep: onFrame != nil)
+        let host = audioMode == .host, i = tk.i
+        if tk.newStep {
+            // once per 40 ms: the speech frame is counted, blinks, head and gestures move on (the counts stay per video frame, 25 a second)
+            // steps this device could not visit in time (a longer gap is a pause, not slowness): 30 a second, then one frame per step.
+            // Not counted while the rate is below 25 on purpose (hot device, Low Power Mode).
+            if tk.gap >= 1, pacing.stepped(gap: tk.gap, now: now, counting: fps >= 25) { applyFrameRate() }
+            if pictureStep >= 0 { collector.steps(shown: pictureStepDrawn ? 1 : 0, missed: (pictureStepDrawn ? 0 : 1) + max(0, i - pictureStep - 1)) }
+            pictureStep = i; pictureStepDrawn = false
+            let steps = tk.steps                                                         // the steps passed without a callback are counted too
+            let spoken = host ? hostAudio.mouth(at: now, steps: steps) : speech?.mouth(at: now, steps: steps)
             stepMouth = pendingMouth; pendingMouth = nil
             if spoken == nil, stepMouth != nil { mouthGivenUntil = now + SpeechSession.speechHold }
             let heard = (host ? hostAudio.heard(at: now) : (speech?.heard(at: now) ?? false)) || now < mouthGivenUntil
             hostHeard = host && heard
             if hostHeard { hostSpokenFrames += steps }
             if heard != isSpeaking { isSpeaking = heard; onSpeakingChange?(heard) }
-            // steps not drawn (a capped rate, a missed step) are still stepped through, so head, blinks and gestures keep their timing
-            if (1...4).contains(skipped) { for k in (prev + 1)..<i { driver!.step(k, heard: heard) } }
+            // steps passed without a callback are still stepped through, so head, blinks and gestures keep their timing
+            if steps > 1 { for k in (i - steps + 1)..<i { driver!.step(k, heard: heard) } }
             driver!.step(i, heard: heard)
         }
-        // every drawn frame (up to 60 a second): the smoothed mouth for this very moment, from the SDK's own speech or from host audio
+        guard tk.draw else { return }
+        guard let drawable = currentDrawable else { return }
+        // a recording's picture shows its step's own moment (fr = 0) and is stamped with it; other pictures show this very moment
+        let tap = tk.firstOfStep ? onFrame : nil
+        let at = tap != nil ? clock.t0 + Double(i) / FrameClock.fps : now, fr = tap != nil ? 0 : tk.fr
+        let dt = lastDraw < 0 ? 40 : min(100, (now - lastDraw) * 1000); lastDraw = now
+        // every drawn frame (up to 60 a second): the smoothed mouth for this moment, from the SDK's own speech or from host audio
         // (else whatever setMouth gave), blended blinks, head and gestures
         let sw = smooth / 4
-        let smoothed = host ? hostAudio.smoothMouth(at: now, w: sw) : speech?.smoothMouth(at: now, w: sw)
+        let smoothed = host ? hostAudio.smoothMouth(at: at, w: sw) : speech?.smoothMouth(at: at, w: sw)
         let f = driver!.frame(i, fr, mouth: smoothed ?? stepMouth, dt: dt)
         let takers = snapshots; snapshots = []
         let c = collector, w = drawable.texture.width, h = drawable.texture.height
-        let tap = isStep ? onFrame : nil, frameTime = t0 + Double(i) / IdleDriver.fps     // recordings still get one picture per video frame
         let shot: ((CGImage?) -> Void)? = takers.isEmpty && tap == nil ? nil : { im in
-            if let tap = tap, let im = im { tap(im, frameTime) }
+            if let tap = tap, let im = im { tap(im, at) }
             if !takers.isEmpty { DispatchQueue.main.async { takers.forEach { $0(im) } } }
         }
         let ok = r.drawLive(bs: f.bs, pose: f.pose, target: drawable.texture, present: drawable, snapshot: shot) { report in
             if !report.failed { c.add(report, started: now, width: w, height: h) }
         }
-        if !ok {
+        if ok { clock.drew(now); pictureStepDrawn = true } else {
             c.skip(); snapshots = takers + snapshots
             // the graphics chip cannot keep up with this many frames: draw 30 a second (still blended)
             if pacing.refused(now: now) { applyFrameRate() }

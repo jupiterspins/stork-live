@@ -112,9 +112,11 @@ internal class HostLipSession(
     }
 
     /**
-     * How long after a sample is pushed its mouth frame is on screen. Frame f is shown while stream time (f-1)/25 .. f/25 is heard
-     * (the web client's rule), and the model can make frame f once it has sound up to f/25 + lookAhead/25 + 0.115 s (the 25 ms analysis
-     * window, two strided convolutions of four): so lookAhead/25 + 0.155 s, plus [MARGIN]. 0.265 s for the bundled model.
+     * How long after a sample is pushed its mouth frame is on screen. Frame f is due while stream time (f-1)/25 .. f/25 is heard
+     * (the web client's rule; the smoothed mouth blends from frame f - 1 to f over that stretch and shows f unblended at f/25), and the
+     * model can make frame f once it has sound up to f/25 + lookAhead/25 + 0.115 s (the 25 ms analysis window, two strided convolutions
+     * of four): so lookAhead/25 + 0.155 s, plus [MARGIN]. 0.265 s for the bundled model: the mouth for stream time t is on screen,
+     * unblended, 265 ms after t was pushed.
      */
     val latencySeconds: Double = motion.net.lookAhead / FPS + 0.155 + MARGIN
 
@@ -264,14 +266,19 @@ internal class HostLipSession(
     /** The stream time whose mouth is on screen at `nowNs`. */
     private fun shownSeconds(nowNs: Long): Double = heardSeconds(nowNs) - latencySeconds
 
-    /** The mouth due at `nowNs`, or null (none made yet, or silence before the first push): copied into `into`, which is returned. */
-    fun mouth(nowNs: Long, into: FloatArray): FloatArray? {
+    /**
+     * The mouth due at `nowNs`, or null (none made yet, or silence before the first push): copied into `into`, which is returned.
+     * `steps`: video frames this call stands for (more than 1 when steps passed without a picture); each is counted drawn or late by its own frame.
+     */
+    fun mouth(nowNs: Long, into: FloatArray, steps: Int = 1): FloatArray? {
         val t = shownSeconds(nowNs)
         if (t == Double.NEGATIVE_INFINITY) { due = false; return null }
         val f = floor(t * FPS).toInt() + 1
         due = f >= 0
         if (f < 0) return null
         synchronized(lock) {
+            val first = maxOf(0, f - steps.coerceIn(1, 25) + 1)
+            for (k in first until f) { if (frameNo[k % TABLE] == k) drawn++ else if ((k - 1) / FPS < pushedSec - latencySeconds) late++ }
             val s = f % TABLE
             if (frameNo[s] != f) { if (t < pushedSec - latencySeconds) late++; return null }   // late only while there is sound to show
             System.arraycopy(frameVal, s * LipModel.KM, into, 0, LipModel.KM); drawn++; lastFrame = f
@@ -285,11 +292,13 @@ internal class HostLipSession(
      * The mouth at `nowNs` for a frame drawn between video frames (up to 60 a second), smoothed and blended as
      * [SpeechSession.smoothMouth]: each lip frame mixed with its neighbours ([w, 1 - 2w, w]), the two either side of the moment blended by
      * where it falls. Copied into `into`, which is returned; no allocation. Counts nothing: [mouth] is called once per video frame for that.
+     * Frame f is shown unblended [latencySeconds] after stream time f / 25 was pushed. The clock never runs backwards within a stream
+     * (a push re-anchors it at the moment it has reached, or later), so neither does the mouth.
      */
     fun smoothMouth(nowNs: Long, w: Double, into: FloatArray): FloatArray? {
         val t = shownSeconds(nowNs)
         if (t == Double.NEGATIVE_INFINITY) return null
-        val x = t * FPS + 0.5; if (x.isNaN() || x < 0) return null
+        val x = t * FPS; if (x.isNaN() || x < 0) return null
         val a = floor(x).toInt(); val u = (x - a).toFloat(); val wf = w.coerceIn(0.0, 0.25).toFloat()
         synchronized(lock) {
             val okA = smoothed(a, wf, smA); val okB = smoothed(a + 1, wf, smB)
