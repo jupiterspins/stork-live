@@ -53,7 +53,7 @@ enum Build {
 
 /// One counted session: one avatar, loaded once.
 final class Session {
-    static let version = "0.2.1"
+    static let version = "0.2.2"
     static let api = URL(string: "https://www.stork.ai/live/v1/")!
     /// Where the band leads.
     static let keyLink = URL(string: "https://www.stork.ai/dashboard/live?ref=live-key")!

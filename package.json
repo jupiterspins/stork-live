@@ -1,6 +1,6 @@
 {
   "name": "stork-live",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "A talking avatar SDK for voice agents free for unlimited sessions, with no per-minute charge. Open source client; the browser draws the face and the lips follow any audio.",
   "type": "module",
   "license": "Apache-2.0",

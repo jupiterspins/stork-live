@@ -40,13 +40,15 @@ In UIKit or AppKit the view is `StorkLiveView(avatar: "a", siteKey: "pk_stork_â€
 
 While sound is heard she moves her head like a speaker. Between sentences, and in the pauses of a voice agent's stream, the head sways slowly (`.natural`, the default) or holds still and only breathes and blinks (`.still`): `StorkLiveAvatarView(avatar: "a", idle: .still)`, or `view.idle = .still` at any time. `.track` keeps the speaking movement all the time, as before 0.2.1. Mouth controls given with `setMouth(_:)` count as speech too.
 
+The lips are smoothed between the lip model's 40 ms frames (`view.smooth`, 0 to 1, default 0.8: no flicker, no added delay), and the view draws up to 60 frames a second (`view.maxFramesPerSecond`), blending mouth, blinks and head between the 25 motion steps a second. A device that falls behind draws 30, then one frame per step. (0.2.2)
+
 ## Site key and what is counted
 
 Stork Live is free for any number of sessions, and each session is counted. A site key is free: sign in at [stork.ai/dashboard/live](https://www.stork.ai/dashboard/live), add your app's bundle identifier, and pass the key as `siteKey`. The dashboard then shows your sessions and spoken minutes.
 
 - **In a debug build** no key is needed, and the band below is never shown.
 - **A release build without a key** works the same and shows a small band across the top of the picture asking for one. So does a key that belongs to another app. A tap on the band opens the dashboard.
-- **What is sent:** when an avatar has loaded, the key, which face (a library letter, or just "own" for a file or address of yours), this client's name and version, the platform (`ios` or `macos`), the app's bundle identifier, and whether it is a debug build; while she speaks, for how long (at most once a minute, and once more when the view leaves its window or the app goes to the background). Nothing about the person using the app is sent: no device or advertising identifier, no cookie, no audio. The requests carry a fixed `User-Agent` (`stork-live-swift/0.2.1`) instead of the app's name and system version.
+- **What is sent:** when an avatar has loaded, the key, which face (a library letter, or just "own" for a file or address of yours), this client's name and version, the platform (`ios` or `macos`), the app's bundle identifier, and whether it is a debug build; while she speaks, for how long (at most once a minute, and once more when the view leaves its window or the app goes to the background). Nothing about the person using the app is sent: no device or advertising identifier, no cookie, no audio. The requests carry a fixed `User-Agent` (`stork-live-swift/0.2.2`) instead of the app's name and system version.
 - **The avatar never waits for these calls** and works the same if they fail or the device is offline. The code is in [`Sources/StorkLive/Session.swift`](Sources/StorkLive/Session.swift).
 
 "Debug" is how your app was built: the package is compiled from source with your app, in your app's configuration, and reads `#if DEBUG`.

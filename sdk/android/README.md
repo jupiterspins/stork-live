@@ -10,7 +10,7 @@ A native port of the [Stork Live](https://www.stork.ai/live) avatar renderer: th
 
 ```kotlin
 dependencies {
-    implementation("ai.stork:storklive:0.2.2")      // Maven Central
+    implementation("ai.stork:storklive:0.2.3")      // Maven Central
 }
 ```
 
@@ -42,6 +42,8 @@ face.stop()                                // when the turn is over
 ```
 
 While sound is heard she moves her head like a speaker. Between sentences, and in the pauses of a voice agent's stream, the head sways slowly (`StorkLiveIdle.NATURAL`, the default) or holds still and only breathes and blinks: `face.idle = StorkLiveIdle.STILL`, at any time. `StorkLiveIdle.TRACK` keeps the speaking movement all the time, as before 0.2.2.
+
+The lips are smoothed between the lip model's 40 ms frames (`face.smooth`, 0 to 1, default 0.8: no flicker, no added delay), and the view draws up to 60 frames a second (`face.maxFramesPerSecond`), blending mouth, blinks and head between the 25 motion steps a second. A phone that falls behind draws 30, then one frame per step.
 
 Call `face.onResume()` / `face.onPause()` from your activity (it is a `GLSurfaceView`), and `face.destroy()` when done. `face.stats` reports frames drawn and skipped, processor and graphics-chip time per frame (mean and 95th percentile), lip frames drawn and late, and the lip model's cost. `face.tightQuads = true` before `load()` turns on the faster quads described below.
 
@@ -83,7 +85,7 @@ To see what was sent and answered in a release build: `adb shell setprop log.tag
 - No audio focus handling, no reaction to a headset being unplugged.
 - The avatar's whole file (13.7 MB) stays in memory while the view lives, so that the textures can be rebuilt after the graphics context is lost.
 - The mark's bird is drawn by `android.graphics` where the web uses a 2D canvas: same place, size, angle and timing, but its outline is smoothed slightly differently (see the numbers). The bird's drop shadow while flying is built by hand (a blurred copy of its alpha).
-- Version 0.1.0 is on Maven Central (released 2 December 2026, and installed from there into a fresh project). Version 0.2.0 added the site key and counted sessions (3 December 2026). Version 0.2.1 fixes a crash on start when the avatar file is already cached and the surface is not up yet. Version 0.2.2 (18 December 2026) moves the head like a speaker only while sound is heard, and sways slowly or holds still between sentences (`idle`).
+- Version 0.1.0 is on Maven Central (released 2 December 2026, and installed from there into a fresh project). Version 0.2.0 added the site key and counted sessions (3 December 2026). Version 0.2.1 fixes a crash on start when the avatar file is already cached and the surface is not up yet. Version 0.2.2 (18 December 2026) moves the head like a speaker only while sound is heard, and sways slowly or holds still between sentences (`idle`). Version 0.2.3 (19 December 2026) smooths the lips and draws up to 60 frames a second.
 
 ## Build
 

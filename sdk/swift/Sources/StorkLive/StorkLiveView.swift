@@ -121,11 +121,16 @@ public final class StorkLiveView: MTKView {
 
     private var driver: IdleDriver?
     private var t0 = 0.0, shown = -1
-    private var pendingMouth: [Float]?
+    private var pendingMouth: [Float]?, stepMouth: [Float]?
+    private var lastDraw = -1.0, behind = 0, missed = 0
     private var mouthGivenUntil = -Double.infinity       // setMouth counts as speech for the head, held as long as heard sound is
     /// How the head moves while she is silent: `.natural` (default, a slow small sway), `.still` (only breathing and blinks) or `.track`
     /// (the speaking movement all the time, as before 0.2.1). While sound is heard she moves like a speaker in every mode. Can be changed at any time.
     public var idle: StorkLiveIdle = .natural { didSet { driver?.idle = idle } }
+    /// How much the lips are smoothed between the lip model's 40 ms frames, from 0 (as the model gives them) to 1. Default 0.8: no flicker, no added delay.
+    public var smooth: Double = 0.8
+    /// Most frames drawn per second (default 60). Motion is worked out 25 times a second and blended in between; a device that falls behind draws 30.
+    public var maxFramesPerSecond: Int = 60 { didSet { preferredFramesPerSecond = max(25, min(120, maxFramesPerSecond)) } }
     private var collector = StatsCollector()
     private var snapshots: [(CGImage?) -> Void] = []
     private var speech: SpeechSession?
@@ -228,7 +233,7 @@ public final class StorkLiveView: MTKView {
         var d = try IdleDriver(avatar: pack, idle: try IdleDriver.bundledIdle(), mouthControls: r.mouthControls); d.idle = idle
         sayUsage(last: true)                             // the avatar that was on screen until now
         renderer = r; driver = d; collector = StatsCollector()
-        t0 = CACurrentMediaTime(); shown = -1; pendingMouth = nil
+        t0 = CACurrentMediaTime(); shown = -1; pendingMouth = nil; stepMouth = nil; lastDraw = -1
         isPaused = false
         count(face)
         onReady?()
@@ -348,17 +353,26 @@ public final class StorkLiveView: MTKView {
 
     public override func draw(_ rect: CGRect) {
         guard let r = renderer, driver != nil else { return }
-        let now = CACurrentMediaTime(), i = Int(((now - t0) * IdleDriver.fps).rounded(.down))
-        guard i != shown, let drawable = currentDrawable else { return }
-        shown = i
-        // mouth: the speech frame due now if it has arrived (else whatever setMouth gave), else ease back to rest
-        let spoken = speech?.mouth(at: now)
-        if spoken == nil, pendingMouth != nil { mouthGivenUntil = now + SpeechSession.speechHold }
-        let heard = (speech?.heard(at: now) ?? false) || now < mouthGivenUntil
-        let f = driver!.tick(i, mouth: spoken ?? pendingMouth, heard: heard); pendingMouth = nil
+        let now = CACurrentMediaTime(), x = (now - t0) * IdleDriver.fps, i = Int(x.rounded(.down)), fr = x - Double(i)
+        guard let drawable = currentDrawable else { return }
+        let dt = lastDraw < 0 ? 40 : min(100, (now - lastDraw) * 1000); lastDraw = now
+        // once per 40 ms: the speech frame is counted, blinks and head move on (the counts stay per video frame, 25 a second)
+        let isStep = i != shown
+        if isStep {
+            // steps this device could not draw in time (a longer gap is a pause, not slowness): 30 a second, then one frame per step
+            if shown >= 0, (2...5).contains(i - shown) { missed += 1; preferredFramesPerSecond = missed >= 6 ? 25 : missed >= 2 ? min(30, preferredFramesPerSecond) : preferredFramesPerSecond }
+            shown = i
+            let spoken = speech?.mouth(at: now)
+            stepMouth = pendingMouth; pendingMouth = nil
+            if spoken == nil, stepMouth != nil { mouthGivenUntil = now + SpeechSession.speechHold }
+            let heard = (speech?.heard(at: now) ?? false) || now < mouthGivenUntil
+            driver!.step(i, heard: heard)
+        }
+        // every drawn frame (up to 60 a second): the smoothed mouth for this very moment (else whatever setMouth gave), blended poses
+        let f = driver!.frame(i, fr, mouth: speech?.smoothMouth(at: now, w: smooth / 4) ?? stepMouth, dt: dt)
         let takers = snapshots; snapshots = []
         let c = collector, w = drawable.texture.width, h = drawable.texture.height
-        let tap = onFrame, frameTime = t0 + Double(i) / IdleDriver.fps
+        let tap = isStep ? onFrame : nil, frameTime = t0 + Double(i) / IdleDriver.fps     // recordings still get one picture per video frame
         let shot: ((CGImage?) -> Void)? = takers.isEmpty && tap == nil ? nil : { im in
             if let tap = tap, let im = im { tap(im, frameTime) }
             if !takers.isEmpty { DispatchQueue.main.async { takers.forEach { $0(im) } } }
@@ -366,7 +380,11 @@ public final class StorkLiveView: MTKView {
         let ok = r.drawLive(bs: f.bs, pose: f.pose, target: drawable.texture, present: drawable, snapshot: shot) { report in
             if !report.failed { c.add(report, started: now, width: w, height: h) }
         }
-        if !ok { c.skip(); snapshots = takers + snapshots }
+        if !ok {
+            c.skip(); snapshots = takers + snapshots
+            // the graphics chip cannot keep up with this many frames: draw 30 a second (still blended)
+            behind += 1; if behind > 30, preferredFramesPerSecond > 30 { preferredFramesPerSecond = 30 }
+        }
     }
 
     // MARK: the mark and the band are links

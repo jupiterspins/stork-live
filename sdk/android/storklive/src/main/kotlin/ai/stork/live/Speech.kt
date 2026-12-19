@@ -181,6 +181,28 @@ internal class SpeechSession(private val motion: LocalMotion, private val lips: 
         }
     }
 
+    /**
+     * The mouth at `nowNs` for a frame drawn between video frames: the speech frames either side, each smoothed with its neighbours
+     * ([w, 1 - 2w, w]; the model's output flickers from one 40 ms frame to the next), blended by where the moment falls. Counts
+     * nothing: [mouth] is called once per video frame for that.
+     */
+    fun smoothMouth(nowNs: Long, w: Double): FloatArray? {
+        if (!active || !started) return null
+        val x = heardSeconds(nowNs) * FPS + 0.5; if (x.isNaN() || x < 0) return null
+        val a = floor(x).toInt(); val u = (x - a).toFloat(); val wf = w.coerceIn(0.0, 0.25).toFloat()
+        synchronized(lock) {
+            fun s(f: Int): FloatArray? {
+                val c = frames[f] ?: return null
+                if (wf == 0f) return c
+                val p = frames[f - 1] ?: c; val n = frames[f + 1] ?: c
+                return FloatArray(c.size) { wf * p[it] + (1 - 2 * wf) * c[it] + wf * n[it] }
+            }
+            val A = s(a); val B = s(a + 1)
+            if (A != null && B != null) return FloatArray(A.size) { A[it] + u * (B[it] - A[it]) }
+            return A ?: B
+        }
+    }
+
     fun stop() {
         if (!active) return
         active = false

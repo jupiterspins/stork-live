@@ -91,6 +91,30 @@ internal class IdleDriver(avatar: AvatarPack, idle: AvatarPack, mouthControls: I
         headPose(i, heard)
     }
 
+    // Drawing between the 25-a-second steps (as the web client 0.2.2): [step] runs once per 40 ms step (blinks, head pose),
+    // [frame] once per drawn frame (up to 60 a second) and blends the last two head poses, the blink and the mouth by where the
+    // moment falls. The head is drawn 40 ms behind, which nobody sees, and no longer moves in steps.
+    private val poseA = FloatArray(7); private val poseB = FloatArray(7); private var stepped = false
+
+    fun step(i: Int, heard: Boolean) {
+        if (i - nextBlink >= 4) nextBlink = i + 62 + floor(random() * 63).toInt()
+        headI = if (headI + 1 < nHead) headI + 1 else min(50, nHead - 1)
+        headPose(i, heard)
+        if (stepped) System.arraycopy(poseB, 0, poseA, 0, 7) else System.arraycopy(pose, 0, poseA, 0, 7)
+        System.arraycopy(pose, 0, poseB, 0, 7); stepped = true
+    }
+
+    /** `fr`: how far this moment is past step `i` (0 to 1). `mouth`: the (smoothed) mouth now, or null. `dtMs`: since the last drawn frame. Fills [bs] and [pose]. */
+    fun frame(i: Int, fr: Double, mouth: FloatArray?, dtMs: Double) {
+        val k = dtMs / 40
+        if (mouth != null && mouth.size >= km) { lastMouth = retarget(mouth); blend = min(1.0, blend + 0.34 * k) } else blend = max(0.0, blend - 0.2 * k)
+        for (j in 0 until km) bs[j] = (rest[j] + blend * (lastMouth[j].toDouble() - rest[j])).toFloat()
+        val b0 = i - nextBlink; val b1 = b0 + 1
+        val w0 = if (b0 in 0..3) BLINK[b0] else 0.0; val w1 = if (b1 in 0..3) BLINK[b1] else 0.0; val w = w0 + fr * (w1 - w0)
+        for (q in 0 until ke) bs[km + q] = (eyeOpen[q] + w * (eyeClosed[q].toDouble() - eyeOpen[q])).toFloat()
+        for (q in 0 until 7) pose[q] = (poseA[q] + fr * (poseB[q] - poseA[q])).toFloat()
+    }
+
     private fun headPose(i: Int, heard: Boolean) {
         val o = headI * 7; val mode = idle
         if (mode == StorkLiveIdle.TRACK) { System.arraycopy(head, o, pose, 0, 7); return }

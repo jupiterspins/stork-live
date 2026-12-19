@@ -148,6 +148,24 @@ final class AvatarPackTests: XCTestCase {
         XCTAssertEqual(Watermark.state(22.5), .fly); XCTAssertEqual(Watermark.state(24), .away); XCTAssertEqual(Watermark.state(26.5), .fly); XCTAssertEqual(Watermark.state(30), .rest)
     }
 
+    func testDrawnFramesBlendBetweenSteps() throws {
+        let pack = try AvatarPack(base: try AvatarPackTests.avatarBase("a")), idle = try IdleDriver.bundledIdle()
+        let rest = try idle.floats("rest"), open = try idle.floats("eye_open"), closed = try idle.floats("eye_closed"), head = try idle.floats("head")
+        var d = try IdleDriver(avatar: pack, idle: idle, mouthControls: 16, random: { 0.5 }); d.idle = .track
+        d.step(0, heard: false); d.step(1, heard: false)                                          // head rows 951, 952
+        let a = Array(head[(951 * 7)..<(952 * 7)]), b = Array(head[(952 * 7)..<(953 * 7)])
+        var f = d.frame(1, 0.5, mouth: nil, dt: 20)
+        for q in 0..<7 { XCTAssertEqual(f.pose[q], a[q] + 0.5 * (b[q] - a[q]), accuracy: 1e-6) }  // halfway between the two steps
+        // a blink is blended too: halfway from open (step 39) to closing (step 40, weight 0.55)
+        for i in 2...39 { d.step(i, heard: false) }
+        f = d.frame(39, 0.5, mouth: nil, dt: 20)
+        XCTAssertEqual(f.bs[16], Float(Double(open[0]) + 0.275 * (Double(closed[0]) - Double(open[0]))), accuracy: 1e-5)
+        // the mouth moves by 0.34 per 40 ms, so half that in 20 ms
+        var m = rest; m[0] = rest[0] - 3
+        f = d.frame(39, 0.5, mouth: m, dt: 20)
+        XCTAssertEqual(f.bs[0], Float(Double(rest[0]) + 0.17 * (Double(m[0]) - Double(rest[0]))), accuracy: 1e-5)
+    }
+
     func testIdleDriverFollowsTheWebTick() throws {
         let pack = try AvatarPack(base: try AvatarPackTests.avatarBase("a")), idle = try IdleDriver.bundledIdle()
         let rest = try idle.floats("rest"), open = try idle.floats("eye_open"), closed = try idle.floats("eye_closed"), head = try idle.floats("head")

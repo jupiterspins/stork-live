@@ -71,6 +71,10 @@ public class StorkLiveView @JvmOverloads constructor(context: Context, attrs: At
      * and blinks) or [StorkLiveIdle.TRACK] (the speaking movement all the time, as before 0.2.2). While sound is heard she moves like a
      * speaker in every mode. Can be changed at any time.
      */
+    /** How much the lips are smoothed between the lip model's 40 ms frames, from 0 (as the model gives them) to 1. Default 0.8: no flicker, no added delay. */
+    @Volatile public var smooth: Double = 0.8
+    /** Most frames drawn per second (default 60). Motion is worked out 25 times a second and blended in between. A phone that falls behind draws 30, then one frame per step. */
+    @Volatile public var maxFramesPerSecond: Int = 60
     public var idle: StorkLiveIdle = StorkLiveIdle.NATURAL
         set(v) { field = v; idleDriver?.idle = v }
 
@@ -94,13 +98,13 @@ public class StorkLiveView @JvmOverloads constructor(context: Context, attrs: At
     // drawing thread only
     private var renderer: AvatarRenderer? = null
     @Volatile private var idleDriver: IdleDriver? = null
-    private var t0 = 0L; private var shown = -1
+    private var t0 = 0L; private var shown = -1; private var lastDraw = 0L; @Volatile private var missed = 0
     private var viewW = 0; private var viewH = 0
     @Volatile private var markLink: FloatArray? = null
     @Volatile private var pictureSize = 512
 
     // main thread only
-    private var requested = -1; private var ticking = false
+    private var lastRequest = 0L; private var requested = -1; private var ticking = false
 
     // counted sessions (Session.kt): one per load; the calls are made on their own thread and nothing waits for them
     private val counter: ExecutorService = Executors.newSingleThreadExecutor { r -> Thread(r, "stork-live-session").apply { isDaemon = true } }
@@ -274,7 +278,13 @@ public class StorkLiveView @JvmOverloads constructor(context: Context, attrs: At
     override fun doFrame(frameTimeNanos: Long) {
         if (!ticking) return
         val start = t0
-        if (start != 0L) { val i = floor((System.nanoTime() - start) / 1e9 * IdleDriver.FPS).toInt(); if (i != requested) { requested = i; requestRender() } }
+        if (start != 0L) {
+            // a frame every display tick, at most `maxFramesPerSecond`; motion is blended between the 25 steps a second. A phone that starts
+            // missing steps draws 30 a second, and one that keeps missing them goes back to one frame per step (smoothed lips all the same).
+            val m = missed
+            if (m >= 6) { val i = floor((System.nanoTime() - start) / 1e9 * IdleDriver.FPS).toInt(); if (i != requested) { requested = i; requestRender() } }
+            else { val gap = 1e9 / (if (m >= 2) 30 else maxFramesPerSecond.coerceIn(25, 120)); if (frameTimeNanos - lastRequest >= gap - 2_000_000) { lastRequest = frameTimeNanos; requestRender() } }
+        }
         Choreographer.getInstance().postFrameCallback(this)
     }
 
@@ -309,30 +319,37 @@ public class StorkLiveView @JvmOverloads constructor(context: Context, attrs: At
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0); GLES30.glViewport(0, 0, viewW, viewH); GLES30.glDisable(GLES30.GL_SCISSOR_TEST)
         GLES30.glClearColor(0f, 0f, 0f, 1f); GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
         if (r == null || id == null) return
-        val now = System.nanoTime(); val i = floor((now - t0) / 1e9 * IdleDriver.FPS).toInt()
+        val now = System.nanoTime(); val x = (now - t0) / 1e9 * IdleDriver.FPS; val i = floor(x).toInt(); val fr = x - i
+        val dtMs = if (lastDraw == 0L) 40.0 else min(100.0, (now - lastDraw) / 1e6); lastDraw = now
+        val sp = speech
         if (i != shown) {
+            // once per 40 ms step: the speech frame is counted, blinks and head move on (counts stay per video frame, 25 a second)
             val skipped = if (shown >= 0) i - shown - 1 else 0; shown = i
-            // mouth: the speech frame due now if it has arrived, else ease back to rest
-            val sp = speech; var mouth: FloatArray? = null; var heard = false
+            if (skipped in 1..4) missed++                                   // steps this phone could not draw in time (a longer gap is a pause, not slowness)
+            var heard = false
             if (sp != null) {
-                mouth = sp.mouth(now); heard = sp.soundHeard(now)
+                sp.mouth(now); heard = sp.soundHeard(now)
                 // counted as the web client counts: every video frame of the 25 a second during which she is speaking (frames this phone had to skip included)
                 if (sp.due) { spokenFrames.addAndGet(if (wasSpeaking) (1 + skipped).coerceIn(1, 25).toLong() else 1L); wasSpeaking = true } else wasSpeaking = false
                 synchronized(statLock) { lipDrawn = sp.drawn; lipLate = sp.late; lipMsPerSecond = sp.modelMsPerSecond }
                 if (sp.ended(now) && speech === sp) { speech = null; closeSession(sp) }
             }
             if (sp == null) wasSpeaking = false
-            id.tick(i, mouth, heard)
-            val ms = try { r.frame(id.bs, id.pose) } catch (e: Throwable) { renderer = null; main.post { onError?.invoke(e) }; return }
-            val done = System.nanoTime()
-            synchronized(statLock) {
-                if (sDrawn == 0) sFirst = now
-                sDrawn++; sSkipped += skipped; sLast = now; cpu.add((done - now) / 1e6)
-                if (r.gpuTiming == "timer-query") { pendingCpu.addLast((done - now) / 1e6); while (pendingCpu.size > 8) pendingCpu.removeFirst() }
-                lag0 = r.lag.clone(); drawnLipFrame = if (mouth != null && sp != null) sp.lastFrame else -1; drawnBs = id.bs.clone()
-            }
-            if (ms.isNaN()) return
+            id.step(i, heard)
+            synchronized(statLock) { sSkipped += skipped }
         }
+        // every drawn frame: the smoothed mouth for this very moment, blended blinks and head
+        val mouth = speech?.smoothMouth(now, smooth / 4)
+        id.frame(i, fr, mouth, dtMs)
+        val ms = try { r.frame(id.bs, id.pose) } catch (e: Throwable) { renderer = null; main.post { onError?.invoke(e) }; return }
+        val done = System.nanoTime()
+        synchronized(statLock) {
+            if (sDrawn == 0) sFirst = now
+            sDrawn++; sLast = now; cpu.add((done - now) / 1e6)
+            if (r.gpuTiming == "timer-query") { pendingCpu.addLast((done - now) / 1e6); while (pendingCpu.size > 8) pendingCpu.removeFirst() }
+            lag0 = r.lag.clone(); drawnLipFrame = if (mouth != null && sp != null) sp.lastFrame else -1; drawnBs = id.bs.clone()
+        }
+        if (ms.isNaN()) return
         // the finished picture, as large as fits, centred
         val side = min(viewW, viewH); r.present((viewW - side) / 2, (viewH - side) / 2, side, side)
     }

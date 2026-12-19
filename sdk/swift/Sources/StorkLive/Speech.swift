@@ -224,6 +224,26 @@ final class SpeechSession {
         return m
     }
 
+    /// The mouth at `now` for a frame drawn between video frames: the speech frames either side, each smoothed with its neighbours
+    /// ([w, 1 - 2w, w]; the model's output flickers from one 40 ms frame to the next), blended by where `now` falls. Counts nothing:
+    /// call `mouth(at:)` once per video frame for that.
+    func smoothMouth(at now: Double, w: Double) -> [Float]? {
+        guard isOpen else { return nil }
+        lock.lock(); defer { lock.unlock() }
+        let x = (now - tPlay) * SpeechSession.fps + 0.5, a = Int(x.rounded(.down)), u = Float(x - Double(a))   // frame f is centred on its 40 ms
+        guard a >= 0 else { return nil }
+        let wf = Float(max(0, min(0.25, w)))
+        func s(_ f: Int) -> [Float]? {
+            guard let c = frames[f] else { return nil }
+            if wf == 0 { return c }
+            let p = frames[f - 1] ?? c, n = frames[f + 1] ?? c
+            return (0..<c.count).map { wf * p[$0] + (1 - 2 * wf) * c[$0] + wf * n[$0] }
+        }
+        let A = s(a), B = s(a + 1)
+        if let A = A, let B = B { return (0..<A.count).map { A[$0] + u * (B[$0] - A[$0]) } }
+        return A ?? B
+    }
+
     private func resample(_ pcm: [Float], _ rate: Double) throws -> [Float] {
         guard let inFormat = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1) else { throw SpeechError.badAudio("sample rate \(rate)") }
         if converter == nil || converterRate != rate { converter = AVAudioConverter(from: inFormat, to: modelFormat); converterRate = rate }
