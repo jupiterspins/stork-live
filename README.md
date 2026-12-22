@@ -5,14 +5,14 @@ A talking avatar SDK for voice agents, free for unlimited sessions, with no per-
 The avatar is a file of about 8 MB. Once it has loaded, the page needs 16 numbers per video frame to make it speak.
 There is no video stream and no rendering server.
 
-> Status: version 0.1. Numbers below were measured on 2026-12-01 and 2026-12-02.
+> Status: version 0.2. Numbers below were measured on 2026-12-01 and 2026-12-02.
 
 ## Use it
 
 ```html
 <canvas id="avatar"></canvas>
 <script type="module">
-  import { StorkLive } from 'https://cdn.jsdelivr.net/npm/stork-live@0.1/src/stork-live.js'   // or: npm install stork-live, then import from 'stork-live'
+  import { StorkLive } from 'https://cdn.jsdelivr.net/npm/stork-live@0.2/src/stork-live.js'   // or: npm install stork-live, then import from 'stork-live'
 
   // 'a' to 'h' are faces from Stork's free library. The site key is free: https://www.stork.ai/dashboard/live
   const live = await StorkLive.mount(document.getElementById('avatar'), { avatar: 'a', siteKey: 'pk_stork_…' })
@@ -26,7 +26,7 @@ In React:
 
 ```jsx
 import { StorkLiveAvatar } from 'stork-live/react'
-<StorkLiveAvatar avatar="a" audio={agentAudioTrack} style={{ width: 360 }} />
+<StorkLiveAvatar avatar="a" siteKey="pk_stork_…" audio={agentAudioTrack} style={{ width: 360 }} />
 ```
 
 For LiveKit, Pipecat, OpenAI Realtime and Gemini Live see [docs/voice-agents.md](docs/voice-agents.md).

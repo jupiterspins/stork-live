@@ -107,6 +107,10 @@ class AvatarSession(BaseAvatarSession):
         if room is None:
             return
         room.off("connection_state_changed", self._on_connection_state_changed)
+        if self._publish_task is not None:
+            # a publish still pending would announce the avatar again after it is cleared below
+            await utils.aio.cancel_and_wait(self._publish_task)
+            self._publish_task = None
         if room.isconnected():
             try:
                 await room.local_participant.set_attributes({ATTRIBUTE_AVATAR: ""})
@@ -142,13 +146,19 @@ def _check_avatar(avatar: str) -> str:
             url = urlsplit(avatar)
         except ValueError as e:
             raise StorkException(f"the avatar address is not a valid URL: {e}") from e
-        if url.query or url.fragment or not url.netloc:
+        if "?" in avatar or "#" in avatar or not url.netloc:
             # the browser adds ".json" and ".bin" to the end of the address, so nothing may follow the path
             raise StorkException(
                 "the avatar address must not have a query string or fragment; "
                 "put the version in the path instead"
             )
         # an avatar is two files, name.json and name.bin; accept the address with or without one
+        path = re.sub(r"\.(json|bin)$", "", url.path)
+        if not path or path.endswith("/"):
+            raise StorkException(
+                "the avatar address must end in the name of an avatar file, "
+                "such as https://cdn.example/faces/me"
+            )
         return re.sub(r"\.(json|bin)$", "", avatar)
     raise StorkException(
         "avatar must be a Stork library face such as 'a', or the https address of your avatar file"

@@ -15,7 +15,7 @@ def test_avatar_values(monkeypatch):
     assert StorkLiveAvatar(avatar="https://x.example/me.json").avatar == "https://x.example/me"
     monkeypatch.setenv("STORK_AVATAR", "d")
     assert StorkLiveAvatar().avatar == "d"
-    for bad in ["http://x.example/me", "A B", "javascript:alert(1)", "https://x.example/me?v=2", "https://[x.example/me"]:
+    for bad in ["http://x.example/me", "A B", "javascript:alert(1)", "https://x.example/me?v=2", "https://[x.example/me", "https://x.example", "https://x.example/", "https://x.example/dir/", "https://x.example/dir/.json", "https://x.json", "https://x.example/me?", "https://x.example/me#"]:
         with pytest.raises(ValueError):
             StorkLiveAvatar(avatar=bad)
 

@@ -30,14 +30,14 @@ avatar = StorkLiveAvatar(avatar="a")   # "a" to "h" are free library faces
 pipeline = Pipeline([transport.input(), stt, llm, tts, avatar, transport.output()])
 ```
 
-`avatar` can also be the https address of an avatar file of your own. When it is omitted, the processor reads `STORK_AVATAR`, then uses `"a"`. `await avatar.set_avatar("c")` switches the face during a call. RTVI must be enabled on the task, which is Pipecat's default.
+`avatar` can also be the https address of an avatar file of your own, such as `https://cdn.example/faces/me`. The site that hosts it must allow your page to fetch it (CORS: `Access-Control-Allow-Origin`), unless it is the same site. When it is omitted, the processor reads `STORK_AVATAR`, then uses `"a"`. `await avatar.set_avatar("c")` switches the face during a call. RTVI must be enabled on the task, which is Pipecat's default.
 
 In the page:
 
 ```js
 import { attachToPipecat } from 'stork-live/pipecat'
 
-const face = attachToPipecat(client, canvas, { audioContext })   // before client.connect()
+const face = attachToPipecat(client, canvas, { audioContext, siteKey: 'pk_stork_…' })   // before client.connect()
 ```
 
 `attachToPipecat` draws the face the bot named and moves its lips with the bot's voice. The avatar plays that voice itself, 0.2 to 0.3 seconds late, so lips and sound line up. Budget for that in your turn latency: the agent does not see it. When the user interrupts, call `face.live.stop()` to cut the sound at once. Do not also attach the bot's audio track to an `<audio>` element, or the voice is heard twice. If the named face cannot be loaded, it reports the error and draws the default face.

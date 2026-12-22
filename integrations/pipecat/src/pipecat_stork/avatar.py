@@ -42,7 +42,7 @@ class StorkLiveAvatar(FrameProcessor):
     starts to speak, so a client that joins late still receives it.
 
     Args:
-        avatar: A face from Stork's free library (``"a"`` to ``"d"``), or the
+        avatar: A face from Stork's free library (``"a"`` to ``"h"``), or the
             https address of an avatar file of your own, without its extension.
             Falls back to the ``STORK_AVATAR`` environment variable, then ``"a"``.
         **kwargs: Passed to ``FrameProcessor``.
@@ -97,8 +97,14 @@ def _check_avatar(avatar: str) -> str:
             url = urlsplit(avatar)
         except ValueError as e:
             raise ValueError(f"the avatar address is not a valid URL: {e}") from e
-        if url.query or url.fragment or not url.netloc:
+        if "?" in avatar or "#" in avatar or not url.netloc:
             # the browser adds ".json" and ".bin" to the end of the address
             raise ValueError("the avatar address must not have a query string or fragment")
+        path = re.sub(r"\.(json|bin)$", "", url.path)
+        if not path or path.endswith("/"):
+            raise ValueError(
+                "the avatar address must end in the name of an avatar file, "
+                "such as https://cdn.example/faces/me"
+            )
         return re.sub(r"\.(json|bin)$", "", avatar)
     raise ValueError("avatar must be a Stork library face such as 'a', or the https address of your avatar file")

@@ -12,7 +12,7 @@
 <button id="start">Start talking</button><button id="stop" disabled>Stop</button>
 <div id="status">Press "Start talking". The agent chooses the face.</div>
 <script type="module">
-import { attachToRoom } from 'https://cdn.jsdelivr.net/npm/stork-live@0.1/src/livekit.js'
+import { attachToRoom } from 'https://cdn.jsdelivr.net/npm/stork-live@0.2/src/livekit.js'
 import { Room, RoomEvent } from 'https://cdn.jsdelivr.net/npm/livekit-client@2/+esm'
 
 const $ = (id) => document.getElementById(id), say = (text) => { $('status').textContent = text }
