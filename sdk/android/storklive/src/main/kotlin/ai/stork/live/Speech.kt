@@ -132,7 +132,12 @@ internal class SpeechSession(
     /** The next piece of the stream, mono, any sample rate. The lip model gets it now; it is heard `delay` later. */
     fun append(pcm: FloatArray, sampleRate: Int) {
         require(sampleRate > 0) { "bad sample rate $sampleRate" }
-        if (!active || pcm.isEmpty()) return
+        // a long clip goes in quarter seconds, so it is heard after the first one is ready and not after all of it is
+        val n = maxOf(1, sampleRate / 4); var o = 0
+        while (o < pcm.size && active) { val e = min(o + n, pcm.size); appendPiece(if (o == 0 && e == pcm.size) pcm else pcm.copyOfRange(o, e), sampleRate); o = e }
+    }
+
+    private fun appendPiece(pcm: FloatArray, sampleRate: Int) {
         if (out == null) startOutput(sampleRate)
         // the loudspeaker: at the output's rate, untouched when the piece has that rate
         val play: FloatArray = if (sampleRate == outRate) pcm.clone() else {

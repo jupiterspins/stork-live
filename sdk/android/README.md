@@ -85,6 +85,7 @@ People notice sound leading the picture by more than about 45 ms (lips lagging i
 
 ## The managed voice (`AudioMode.MANAGED`, the default)
 
+- **After 0.3.1** (not yet released): a long clip given to `speak()` starts as soon as a short one, and holds up the calling thread less. Pixel 6 Pro, a 22 s clip at 24 kHz, `speak()` to her first speech frame: 0.74 s before, 0.47 s after (release build); 1.65 s before, 0.47 s after (debuggable build).
 - Since 0.3.0 the sound is **played at the rate you give it** (24 kHz stays 24 kHz); only the lip model's copy is converted to 16 kHz. Before, the 16 kHz copy was played (narrow-band).
 - `audioAttributes` (default `USAGE_MEDIA` / `CONTENT_TYPE_SPEECH`; `USAGE_VOICE_COMMUNICATION` is allowed) and `preferredDevice` apply from the next stream; `volume` applies at once.
 - `requestAudioFocus` (default true): transient focus while she speaks. Another app's short sound ducks her voice; a transient loss pauses voice and lips together; a permanent loss stops her. Unplugging a headset (`ACTION_AUDIO_BECOMING_NOISY`) stops her too.

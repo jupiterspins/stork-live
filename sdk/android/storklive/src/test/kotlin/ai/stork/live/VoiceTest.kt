@@ -90,6 +90,20 @@ class VoiceTest {
         assertNull(v.speech); assertEquals(1, ended.size); assertTrue(out.released); assertEquals(1, focus.abandons)
     }
 
+    /** Up to 0.3.1 the whole clip was converted for the lip model before the first sound, so the wait grew with its length. */
+    @Test fun aLongClipStartsBeforeAllOfItIsPrepared() {
+        var queuedAtPlay = -1.0; lateinit var v: Voice; lateinit var fake: FakeOut
+        v = Voice(Executors.newSingleThreadExecutor(), { r -> fake = FakeOut(r); object : PcmOut by fake { override fun play() { queuedAtPlay = v.speech!!.secondsQueued; fake.play() } } }, null, onEnded = {})
+        v.motion = motion
+        val pcm = tone(24000 * 22, 24000)
+        v.speak(pcm, 24000)
+        assertTrue("$queuedAtPlay s were prepared before the sound started", queuedAtPlay in 0.0..0.3)
+        val lead = Math.round(v.speech!!.delay * 24000).toInt(); val deadline = System.currentTimeMillis() + 10000
+        while (fake.count() < lead + pcm.size && System.currentTimeMillis() < deadline) Thread.sleep(5)
+        assertArrayEquals("nothing lost or repeated between the pieces", pcm, synchronized(fake.samples) { fake.samples.toFloatArray() }.copyOfRange(lead, lead + pcm.size), 0f)
+        v.stop()
+    }
+
     @Test fun noFocusWhenTurnedOff() {
         val focus = FakeFocus()
         val v = Voice(Executors.newSingleThreadExecutor(), { r -> FakeOut(r) }, focus, onEnded = {})
