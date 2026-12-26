@@ -1,9 +1,24 @@
 # Stork Live
 
-A talking avatar SDK for voice agents, free for unlimited sessions, with no per-minute charge. The code is open source and the browser draws the face itself.
+A talking face for voice agents, drawn on the visitor's own device. Give it any audio and the lips follow. No video is streamed and there is no rendering server.
 
-The avatar is a file of about 8 MB. Once it has loaded, the page needs 16 numbers per video frame to make it speak.
-There is no video stream and no rendering server.
+![A Stork Live avatar speaking a sample sentence](https://raw.githubusercontent.com/jupiterspins/stork-live/main/docs/media/demo.gif)
+
+**Try it in a browser:** [stork.ai/live](https://www.stork.ai/live)
+
+**Run it on your machine, no account and no key:**
+
+```bash
+git clone --depth 1 https://github.com/jupiterspins/stork-live.git
+cd stork-live
+python3 -m http.server 8000
+# open http://localhost:8000/examples/
+```
+
+- **How it works:** the face is a file of 3D Gaussians (about 8 MB to download) drawn with WebGL2. A 0.88 million parameter model, in plain JavaScript, turns sound into 16 mouth numbers, 25 times a second.
+- **What is free:** the code is Apache-2.0. The eight library faces are free for any number of sessions and carry a "Powered by stork.ai" mark. A public site needs a [free site key](#the-site-key-and-what-is-counted).
+- **What is paid:** a face of your own, without the mark, is $29 a month.
+- **Limits:** head and shoulders only, drawn at 512 px, and the lip model was trained on English speech.
 
 > Status: version 0.2. Numbers below were measured on 2026-12-01 and 2026-12-02.
 
