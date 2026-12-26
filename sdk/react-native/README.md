@@ -72,6 +72,8 @@ Stork Live is free for any number of sessions, and each session is counted. Sign
 
 ## Tested
 
+26 December 2026, version 0.3.2 (Android SDK 0.3.2 from Maven Central; the iOS half is unchanged from 0.3.1 and was not run again), native view, release build of a new React Native 0.88.1 app on a Pixel 6 Pro: `speak({ url })` of a 4 s and a 22 s file gave speaking true, then false with 112 and 561 lip frames, 0 late. For the 22 s file `onSpeaking(true)` came 0.19 s after the call, 0.46 s with 0.3.1 (one run each).
+
 19 December 2026, version 0.3.1 (iOS SDK 0.3.0, Android SDK 0.3.1), native view, release builds of a new React Native 0.88.1 app: on the iPhone 17 Pro simulator and the Pixel 7 emulator the face loaded and `speak({ url })` of a 4 s file gave speaking true, then false with 114 lip frames, 0 late, on both. Not run on a phone.
 
 3 December 2026, native view, by events and lip-frame counts (nobody listened by ear):
